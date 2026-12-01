@@ -71,7 +71,7 @@ class E2ES26ExactSettlementVerifier:
                 not isinstance(command_output, dict)
                 or command_output.get("address") != mint
             ):
-                raise RuntimeError("SPL token fixture created an unexpected mint")
+                raise RuntimeError("SPL token setup created an unexpected mint")
             for owner in (payer, recipient):
                 self._solana_json(
                     "spl-token",
@@ -123,7 +123,7 @@ class E2ES26ExactSettlementVerifier:
                 )
             ):
                 raise RuntimeError(
-                    "SPL token fixture emitted an invalid associated token account"
+                    "SPL token setup emitted an invalid associated token account"
                 )
             self._solana_json(
                 "spl-token",
@@ -255,7 +255,7 @@ class E2ES26ExactSettlementVerifier:
                 not isinstance(command_output, dict)
                 or command_output.get("address") != mint
             ):
-                raise RuntimeError("SPL token fixture created an unexpected mint")
+                raise RuntimeError("SPL token setup created an unexpected mint")
             for owner in (payer, recipient):
                 self._solana_json(
                     "spl-token",
@@ -307,7 +307,7 @@ class E2ES26ExactSettlementVerifier:
                 )
             ):
                 raise RuntimeError(
-                    "SPL token fixture emitted an invalid associated token account"
+                    "SPL token setup emitted an invalid associated token account"
                 )
             self._solana_json(
                 "spl-token",

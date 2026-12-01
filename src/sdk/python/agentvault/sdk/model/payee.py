@@ -79,10 +79,13 @@ class PayeeOperation:
 
     def __post_init__(self) -> None:
         for name, value in (
-            ("scenario_id", self.scenario_id), ("run_id", self.run_id),
+            ("scenario_id", self.scenario_id),
+            ("run_id", self.run_id),
             ("price_id", self.price_id),
-            ("resource", self.resource), ("origin", self.origin),
-            ("protocol", self.protocol), ("request_hash", self.request_hash),
+            ("resource", self.resource),
+            ("origin", self.origin),
+            ("protocol", self.protocol),
+            ("request_hash", self.request_hash),
         ):
             required(name, value)
 
@@ -104,8 +107,12 @@ class CreateChallengeRequest:
 
     def wire(self) -> dict[str, Any]:
         return {
-            **self.context.wire(), "price_id": self.price_id, "resource": self.resource,
-            "origin": self.origin, "protocol": self.protocol, "request_hash": self.request_hash,
+            **self.context.wire(),
+            "price_id": self.price_id,
+            "resource": self.resource,
+            "origin": self.origin,
+            "protocol": self.protocol,
+            "request_hash": self.request_hash,
         }
 
 
@@ -118,8 +125,10 @@ class VerifyPaymentRequest:
 
     def wire(self) -> dict[str, Any]:
         return {
-            **self.context.wire(), "challenge_hash": self.challenge_hash,
-            "request_hash": self.request_hash, "credential": self.credential.wire(),
+            **self.context.wire(),
+            "challenge_hash": self.challenge_hash,
+            "request_hash": self.request_hash,
+            "credential": self.credential.wire(),
         }
 
 
@@ -151,7 +160,8 @@ class SettlePaymentRequest:
     def wire(self) -> dict[str, Any]:
         return {
             **self.context.wire(),
-            "intent_id": self.intent_id, "verification_ref": self.verification_ref,
+            "intent_id": self.intent_id,
+            "verification_ref": self.verification_ref,
         }
 
 
@@ -200,6 +210,10 @@ class ProtectionOutcome:
         return cls("payment_required", challenge=challenge)
 
     @classmethod
+    def execution_failed(cls, challenge: PaymentChallenge) -> "ProtectionOutcome":
+        return cls("execution_failed", challenge=challenge)
+
+    @classmethod
     def authorized(
         cls,
         payment: SettledIncomingPayment,
@@ -209,7 +223,14 @@ class ProtectionOutcome:
 
 
 __all__ = [
-    "CreateChallengeRequest", "HttpProtectionRequest", "McpProtectionRequest",
-    "PayeeOperation", "PaymentPrice", "PaymentVerification", "ProtectionOutcome", "ResolvePriceRequest",
-    "SettlePaymentRequest", "SettledIncomingPayment",
+    "CreateChallengeRequest",
+    "HttpProtectionRequest",
+    "McpProtectionRequest",
+    "PayeeOperation",
+    "PaymentPrice",
+    "PaymentVerification",
+    "ProtectionOutcome",
+    "ResolvePriceRequest",
+    "SettlePaymentRequest",
+    "SettledIncomingPayment",
 ]

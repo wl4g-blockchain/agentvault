@@ -16,7 +16,7 @@ class E2ES34OutboxRedeliveryVerifier:
         return Infra.transaction_contract(
             context,
             {
-                "sqlite": "storage::outbox::sqlite::tests::outbox_class_claim_does_not_lease_foreign_rows_and_replays_after_restart",
-                "postgres": "storage::outbox::postgres::tests::outbox_class_claim_isolated_and_replayed_after_worker_restart",
+                "sqlite": "modules::outbox::storage::sqlite::tests::outbox_class_claim_does_not_lease_foreign_rows_and_replays_after_restart",
+                "postgres": "modules::outbox::storage::postgres::tests::outbox_class_claim_isolated_and_replayed_after_worker_restart",
             },
         )

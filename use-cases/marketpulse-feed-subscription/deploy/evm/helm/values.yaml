@@ -9,7 +9,7 @@ image:
   pullPolicy: IfNotPresent
 command:
   - "/usr/bin/bash"
-  - "/fixture/deploy.sh"
+  - "/setup/deploy.sh"
 args: []
 env:
   EVM_RPC_URL: "http://anvil:8545"
@@ -32,10 +32,10 @@ config:
   mountPath: "/etc/component/config"
   content: |
     
-fixture:
+setup:
   enabled: true
-  scriptConfigMap: evm-fixture-script
-  artifactsConfigMap: evm-fixture-artifacts
+  scriptConfigMap: evm-setup-script
+  artifactsConfigMap: evm-setup-artifacts
 persistence:
   enabled: false
   mountPath: "/var/lib/component"

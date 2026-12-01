@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use a2a_types::Task;
-use agentvault_sdk::{A2aTaskStore, PaymentReceipt, SettledIncomingPayment};
+use agentvault_sdk::{A2aTaskStore, PaymentVerification};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
@@ -59,19 +59,18 @@ pub struct FeedSqliteRepository {
     connection: Arc<Mutex<Connection>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct StoredSettlement {
+pub struct StoredVerification {
     pub intent_id: String,
     pub run_id: String,
-    pub receipt: PaymentReceipt,
 }
 
 #[derive(Clone, Debug)]
 pub enum DeliveryState {
     New,
-    Settled(Box<StoredSettlement>),
-    Delivered { response: String },
+    Verified(Box<StoredVerification>),
+    Prepared { response: String },
 }
 
 #[async_trait]
@@ -104,20 +103,19 @@ impl A2aTaskStore for FeedSqliteRepository {
     }
 }
 
-impl StoredSettlement {
-    /// Projects a verified settlement into the durable delivery record.
+impl StoredVerification {
+    /// Projects a verification into the durable delivery record.
     ///
     /// # Errors
     ///
-    /// Returns an error when the settled intent belongs to a different run.
-    pub fn from_payment(run_id: &str, payment: &SettledIncomingPayment) -> Result<Self, String> {
+    /// Returns an error when the verified intent belongs to a different run.
+    pub fn from_payment(run_id: &str, payment: &PaymentVerification) -> Result<Self, String> {
         if payment.intent.run_id != run_id {
-            return Err("settlement is not bound to the workflow run".to_owned());
+            return Err("verification is not bound to the workflow run".to_owned());
         }
         Ok(Self {
             intent_id: payment.intent.id.clone(),
             run_id: run_id.to_owned(),
-            receipt: payment.receipt.clone(),
         })
     }
 }
@@ -146,12 +144,28 @@ impl FeedSqliteRepository {
                    sentiment_bps INTEGER NOT NULL,access_tier TEXT NOT NULL CHECK(access_tier IN ('yesterday','realtime'))
                  );
                  CREATE TABLE IF NOT EXISTS mcp_delivery(
-                   run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT,settlement_json TEXT NOT NULL,
-                   response_json TEXT,status TEXT NOT NULL CHECK(status IN ('settled','delivered')),
+                   run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT,verification_json TEXT NOT NULL,
+                   response_json TEXT,status TEXT NOT NULL CHECK(status IN ('verified','prepared')),
                    failure_injections INTEGER NOT NULL DEFAULT 0 CHECK(failure_injections IN (0,1)),updated_at INTEGER NOT NULL
                  );",
             )
             .map_err(|error| format!("initialize MarketPulse database: {error}"))?;
+        let schema: String = connection
+            .query_row("SELECT sql FROM sqlite_master WHERE name='mcp_delivery'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| error.to_string())?;
+        if schema.contains("settlement_json") {
+            connection.execute_batch(r#"BEGIN IMMEDIATE;
+ALTER TABLE mcp_delivery RENAME TO mcp_delivery_legacy;
+CREATE TABLE mcp_delivery(
+ run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT NOT NULL,verification_json TEXT NOT NULL,
+ response_json TEXT,status TEXT NOT NULL CHECK(status IN ('verified','prepared')),
+ failure_injections INTEGER NOT NULL DEFAULT 0 CHECK(failure_injections IN (0,1)),updated_at INTEGER NOT NULL);
+INSERT INTO mcp_delivery SELECT run_id,request_hash,intent_id,settlement_json,response_json,CASE status WHEN 'settled' THEN 'verified' ELSE 'prepared' END,failure_injections,updated_at FROM mcp_delivery_legacy;
+DROP TABLE mcp_delivery_legacy;
+COMMIT;"#).map_err(|error|error.to_string())?;
+        }
         seed(&mut connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -212,7 +226,7 @@ impl FeedSqliteRepository {
     /// # Errors
     ///
     /// Returns an error for a `SQLite` failure, a conflicting request hash, or
-    /// malformed durable settlement state.
+    /// malformed durable verification state.
     pub fn delivery(&self, run_id: &str, request_hash: &str) -> Result<DeliveryState, String> {
         let connection = self
             .connection
@@ -220,7 +234,7 @@ impl FeedSqliteRepository {
             .map_err(|_| "MarketPulse database lock is poisoned".to_owned())?;
         let row = connection
             .query_row(
-                "SELECT request_hash,settlement_json,response_json,status FROM mcp_delivery WHERE run_id=?1",
+                "SELECT request_hash,verification_json,response_json,status FROM mcp_delivery WHERE run_id=?1",
                 [run_id],
                 |row| {
                     Ok((
@@ -233,52 +247,52 @@ impl FeedSqliteRepository {
             )
             .optional()
             .map_err(|error| format!("read MCP delivery: {error}"))?;
-        let Some((stored_hash, settlement, response, status)) = row else {
+        let Some((stored_hash, verification, response, status)) = row else {
             return Ok(DeliveryState::New);
         };
         if stored_hash != request_hash {
             return Err("MCP run_id was reused for different request content".to_owned());
         }
-        let settlement =
-            serde_json::from_str(&settlement).map_err(|error| format!("decode durable settlement: {error}"))?;
+        let verification =
+            serde_json::from_str(&verification).map_err(|error| format!("decode durable verification: {error}"))?;
         match (status.as_str(), response) {
-            ("settled", None) => Ok(DeliveryState::Settled(Box::new(settlement))),
-            ("delivered", Some(response)) => Ok(DeliveryState::Delivered { response }),
+            ("verified", None) => Ok(DeliveryState::Verified(Box::new(verification))),
+            ("prepared", Some(response)) => Ok(DeliveryState::Prepared { response }),
             _ => Err("invalid durable MCP delivery state".to_owned()),
         }
     }
 
-    /// Persists the first confirmed settlement for a run.
+    /// Persists the first verification for a run.
     ///
     /// # Errors
     ///
     /// Returns an error for a `SQLite` failure or if the run ID is already
-    /// bound to different request or settlement evidence.
-    pub fn record_settled(
+    /// bound to different request or verification evidence.
+    pub fn record_verified(
         &self,
         run_id: &str,
         request_hash: &str,
-        settlement: &StoredSettlement,
+        verification: &StoredVerification,
     ) -> Result<(), String> {
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| "MarketPulse database lock is poisoned".to_owned())?;
-        let encoded = serde_json::to_string(settlement).map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(verification).map_err(|error| error.to_string())?;
         let transaction = connection
             .transaction()
             .map_err(|error| format!("begin delivery transaction: {error}"))?;
         let inserted = transaction
             .execute(
-                "INSERT INTO mcp_delivery(run_id,request_hash,intent_id,settlement_json,response_json,status,updated_at)
-                 VALUES(?1,?2,?3,?4,NULL,'settled',?5) ON CONFLICT(run_id) DO NOTHING",
-                params![run_id, request_hash, settlement.intent_id, encoded, unix_time()],
+                "INSERT INTO mcp_delivery(run_id,request_hash,intent_id,verification_json,response_json,status,updated_at)
+                 VALUES(?1,?2,?3,?4,NULL,'verified',?5) ON CONFLICT(run_id) DO NOTHING",
+                params![run_id, request_hash, verification.intent_id, encoded, unix_time()],
             )
-            .map_err(|error| format!("record settled delivery: {error}"))?;
+            .map_err(|error| format!("record verified delivery: {error}"))?;
         if inserted == 0 {
             let existing = transaction
                 .query_row(
-                    "SELECT request_hash,intent_id,settlement_json FROM mcp_delivery WHERE run_id=?1",
+                    "SELECT request_hash,intent_id,verification_json FROM mcp_delivery WHERE run_id=?1",
                     [run_id],
                     |row| {
                         Ok((
@@ -288,40 +302,42 @@ impl FeedSqliteRepository {
                         ))
                     },
                 )
-                .map_err(|error| format!("read settled replay: {error}"))?;
-            if existing != (request_hash.to_owned(), settlement.intent_id.clone(), encoded) {
-                return Err("MCP run_id is already bound to another settlement".to_owned());
+                .map_err(|error| format!("read verified replay: {error}"))?;
+            let stored: StoredVerification =
+                serde_json::from_str(&existing.2).map_err(|error| format!("decode durable verification: {error}"))?;
+            if existing.0 != request_hash || existing.1 != verification.intent_id || stored != *verification {
+                return Err("MCP run_id is already bound to another verification".to_owned());
             }
         }
         transaction
             .commit()
-            .map_err(|error| format!("commit delivery settlement: {error}"))
+            .map_err(|error| format!("commit delivery verification: {error}"))
     }
 
-    /// Atomically marks a settled delivery as delivered.
+    /// Atomically records a prepared business response.
     ///
     /// # Errors
     ///
-    /// Returns an error for a `SQLite` failure or when no matching settled row exists.
-    pub fn record_delivered(&self, run_id: &str, request_hash: &str, response: &str) -> Result<(), String> {
+    /// Returns an error for a `SQLite` failure or when no matching verified row exists.
+    pub fn record_prepared(&self, run_id: &str, request_hash: &str, response: &str) -> Result<(), String> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| "MarketPulse database lock is poisoned".to_owned())?;
         let changed = connection
             .execute(
-                "UPDATE mcp_delivery SET response_json=?1,status='delivered',updated_at=?2
-                 WHERE run_id=?3 AND request_hash=?4 AND status='settled'",
+                "UPDATE mcp_delivery SET response_json=?1,status='prepared',updated_at=?2
+                 WHERE run_id=?3 AND request_hash=?4 AND status='verified'",
                 params![response, unix_time(), run_id, request_hash],
             )
             .map_err(|error| format!("complete MCP delivery: {error}"))?;
         if changed != 1 {
-            return Err("MCP delivery was not in settled state".to_owned());
+            return Err("MCP delivery was not in verified state".to_owned());
         }
         Ok(())
     }
 
-    /// Consumes the one-shot post-settlement failure injection used by the E2E.
+    /// Consumes the one-shot post-verification failure injection used by the E2E.
     ///
     /// # Errors
     ///
@@ -334,12 +350,12 @@ impl FeedSqliteRepository {
         let changed = connection
             .execute(
                 "UPDATE mcp_delivery SET failure_injections=1,updated_at=?1
-                 WHERE run_id=?2 AND request_hash=?3 AND status='settled' AND failure_injections=0",
+                 WHERE run_id=?2 AND request_hash=?3 AND status='verified' AND failure_injections=0",
                 params![unix_time(), run_id, request_hash],
             )
             .map_err(|error| format!("record failure injection: {error}"))?;
         if changed != 1 {
-            return Err("post-settlement failure injection was already consumed".to_owned());
+            return Err("post-verification failure injection was already consumed".to_owned());
         }
         Ok(())
     }

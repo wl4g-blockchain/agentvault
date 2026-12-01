@@ -150,6 +150,71 @@ impl McpCall {
 pub(super) struct AxumProtocolResponse;
 
 impl AxumProtocolResponse {
+    pub(super) async fn accepted<T>(
+        core: &PayeeMiddleware<T>,
+        call: Option<&mut McpCall>,
+        parts: &http::response::Parts,
+        body: &[u8],
+    ) -> crate::Result<bool> {
+        if core
+            .merchant_evidence_header_names()
+            .iter()
+            .any(|name| parts.headers.contains_key(*name))
+        {
+            return Err(crate::A2aCall::invalid("handler supplied payment headers"));
+        }
+        let accepted = parts.status.is_success();
+        let Some(call) = call else { return Ok(accepted) };
+        if parts
+            .headers
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|value| value != "identity")
+        {
+            return Err(crate::A2aCall::invalid("paid message response must be unencoded"));
+        }
+        if !parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"))
+        {
+            return Err(crate::A2aCall::invalid("message response must be application/json"));
+        }
+        let message: Value =
+            serde_json::from_slice(body).map_err(|error| crate::A2aCall::invalid(&error.to_string()))?;
+        crate::A2aCall::response(&message, &call.id)?;
+        if let Some(a2a) = &mut call.a2a {
+            return Ok(core.a2a_accepted(a2a, &message).await? && accepted);
+        }
+        let root_meta = message.get("_meta").cloned().unwrap_or_else(|| json!({}));
+        if core
+            .protocols
+            .mcp_merchant_evidence(&root_meta, core.config().max_body_bytes)?
+            .is_some()
+        {
+            return Err(crate::A2aCall::invalid("handler supplied root payment metadata"));
+        }
+        if message.get("error").is_some() {
+            return Ok(false);
+        }
+        let result = message
+            .get("result")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| crate::A2aCall::invalid("MCP execution requires a result"))?;
+        let meta = result.get("_meta").cloned().unwrap_or_else(|| json!({}));
+        if core
+            .protocols
+            .mcp_merchant_evidence(&meta, core.config().max_body_bytes)?
+            .is_some()
+        {
+            return Err(crate::A2aCall::invalid("handler supplied payment metadata"));
+        }
+        if result.get("isError").is_some_and(|value| !value.is_boolean()) {
+            return Err(crate::A2aCall::invalid("invalid MCP execution result"));
+        }
+        Ok(accepted && result.get("isError") != Some(&Value::Bool(true)))
+    }
+
     pub(super) fn challenge<T>(core: &PayeeMiddleware<T>, challenge: &crate::PaymentChallenge) -> Response<Body> {
         let wire = match core.challenge_response(challenge) {
             Ok(wire) => wire,

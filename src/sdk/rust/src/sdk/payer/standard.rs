@@ -375,7 +375,7 @@ impl PayerDelivery for ReqwestDelivery<'_, '_> {
                     self.mcp_call_id
                         .as_ref()
                         .ok_or_else(|| Error::UnsafeRetry("MCP call identity is missing".to_owned()))?,
-                    true,
+                    false,
                 )
             {
                 return Err(Error::UnsafeRetry(

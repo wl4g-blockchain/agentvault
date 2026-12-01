@@ -4,13 +4,13 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
-import io.a2a.spec.Task;
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Base.HttpCredential;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Base.PaymentCredential;
 import com.wl4g.agentvault.sdk.model.Payee.SettledIncomingPayment;
+
+import io.a2a.spec.Task;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -415,14 +415,29 @@ public final class X402Adapter implements PaymentProtocol {
     @Override
     public McpPaymentRequired a2aPaymentRequired(
             PaymentChallenge challenge, Task task, boolean rejected) {
+        var history =
+                a2aReceiptHistory(
+                        A2a.JSON.valueToTree(task).path("status").path("message").path("metadata"));
         var result = A2a.object(A2a.JSON.valueToTree(task));
         var message = a2aMessage(task);
         var meta = message.putObject("metadata");
-        meta.put("x402.payment.status", "payment-required");
-        meta.set(
-                "x402.payment.required",
-                mcpPaymentRequired(challenge).result().get("structuredContent"));
-        if (rejected) meta.put("x402.payment.error", "PAYMENT_INVALID");
+        meta.put("x402.payment.status", rejected ? "payment-failed" : "payment-required");
+        if (rejected) {
+            meta.put("x402.payment.error", "PAYMENT_INVALID");
+            history.addObject()
+                    .put("success", false)
+                    .put("network", challenge.asset().network())
+                    .put("transaction", "")
+                    .put("errorReason", "Payment verification failed");
+            message.putArray("parts")
+                    .addObject()
+                    .put("kind", "text")
+                    .put("text", "Payment verification failed");
+        } else
+            meta.set(
+                    "x402.payment.required",
+                    mcpPaymentRequired(challenge).result().get("structuredContent"));
+        meta.set("x402.payment.receipts", history);
         var status = result.putObject("status");
         status.put("state", "input-required");
         status.set("message", message);
@@ -433,32 +448,123 @@ public final class X402Adapter implements PaymentProtocol {
     public MerchantEvidence a2aEvidence(JsonNode message, int limit) {
         var meta = a2aStatus(message);
         if (!meta.has("x402.payment.receipts")) return null;
-        var receipts = meta.get("x402.payment.receipts");
-        if (!receipts.isArray()
-                || receipts.size() != 1
-                || !"payment-completed".equals(meta.path("x402.payment.status").asText()))
-            throw new IllegalArgumentException("invalid A2A receipt metadata");
+        boundedJson(message, limit, "A2A payment response");
+        A2a.task(message);
+        var receipts = a2aReceiptHistory(meta);
+        if (!"payment-completed".equals(meta.path("x402.payment.status").asText())) return null;
+        JsonNode success = null;
+        for (var receipt : receipts)
+            if (receipt.path("success").asBoolean()) {
+                if (success != null)
+                    throw new IllegalArgumentException(
+                            "A2A requires one unambiguous successful receipt");
+                success = receipt;
+            }
+        if (success == null)
+            throw new IllegalArgumentException("A2A requires one unambiguous successful receipt");
         return mcpMerchantEvidence(
-                A2a.JSON.createObjectNode().set(mcpReceiptMetadataKey(), receipts.get(0)), limit);
+                A2a.JSON.createObjectNode().set(mcpReceiptMetadataKey(), success), limit);
+    }
+
+    @Override
+    public Task a2aVerified(Task task) {
+        var result = A2a.object(A2a.JSON.valueToTree(task));
+        var previous = result.path("status").path("message").path("metadata");
+        var meta = JSON.createObjectNode();
+        previous.fieldNames()
+                .forEachRemaining(
+                        key -> {
+                            if (!key.startsWith("x402.payment.")) meta.set(key, previous.get(key));
+                        });
+        meta.put("x402.payment.status", "payment-verified");
+        meta.set("x402.payment.receipts", a2aReceiptHistory(previous));
+        var message = a2aMessage(task);
+        message.set("metadata", meta);
+        var status = result.putObject("status");
+        status.put("state", "working");
+        status.set("message", message);
+        return A2a.JSON.convertValue(result, Task.class);
+    }
+
+    @Override
+    public void a2aValidateResponse(JsonNode message, Task previous) {
+        var task = A2a.task(message);
+        var meta = A2a.JSON.valueToTree(task).path("status").path("message").path("metadata");
+        var trusted =
+                previous == null
+                        ? JSON.createObjectNode()
+                        : A2a.JSON
+                                .valueToTree(previous)
+                                .path("status")
+                                .path("message")
+                                .path("metadata");
+        meta.fieldNames()
+                .forEachRemaining(
+                        key -> {
+                            if (key.startsWith("x402.payment.")
+                                    && (!trusted.has(key)
+                                            || !meta.get(key).equals(trusted.get(key))))
+                                throw new IllegalArgumentException(
+                                        "handler changed payment metadata");
+                        });
     }
 
     @Override
     public void a2aInjectReceipt(
-            JsonNode message, PaymentChallenge challenge, SettledIncomingPayment payment) {
+            JsonNode message,
+            PaymentChallenge challenge,
+            SettledIncomingPayment payment,
+            Task previous) {
         Task task = A2a.task(message);
         var status = A2a.object(message.path("result").path("status"));
         if (!status.hasNonNull("message")) status.set("message", a2aMessage(task));
         var statusMessage = A2a.object(status.get("message"));
         if (!statusMessage.hasNonNull("metadata")) statusMessage.putObject("metadata");
         var meta = A2a.object(statusMessage.get("metadata"));
-        meta.fieldNames()
-                .forEachRemaining(
-                        key -> {
-                            if (key.startsWith("x402.payment."))
-                                throw new IllegalArgumentException(
-                                        "handler supplied payment evidence");
-                        });
+        JsonNode trusted =
+                previous == null
+                        ? JSON.createObjectNode()
+                        : A2a.JSON
+                                .valueToTree(previous)
+                                .path("status")
+                                .path("message")
+                                .path("metadata");
+        var keys = new java.util.ArrayList<String>();
+        meta.fieldNames().forEachRemaining(keys::add);
+        for (String key : keys)
+            if (key.startsWith("x402.payment.")) {
+                if (!trusted.has(key) || !meta.get(key).equals(trusted.get(key)))
+                    throw new IllegalArgumentException("handler changed payment metadata");
+                meta.remove(key);
+            }
+        var receipts = a2aReceiptHistory(trusted);
+        var receipt = mcpReceipt(challenge, payment).value();
+        boolean exists = false;
+        for (var value : receipts) exists |= value.equals(receipt);
+        if (!exists) receipts.add(receipt);
         meta.put("x402.payment.status", "payment-completed");
-        meta.putArray("x402.payment.receipts").add(mcpReceipt(challenge, payment).value());
+        meta.set("x402.payment.receipts", receipts);
+    }
+
+    private com.fasterxml.jackson.databind.node.ArrayNode a2aReceiptHistory(JsonNode meta) {
+        var values = meta.path("x402.payment.receipts");
+        var receipts = JSON.createArrayNode();
+        if (values.isMissingNode()) return receipts;
+        if (!values.isArray()) throw new IllegalArgumentException("invalid A2A receipt history");
+        for (var value : values) {
+            if (!value.isObject()
+                    || !value.path("success").isBoolean()
+                    || !value.path("network").isTextual()
+                    || value.path("network").asText().isBlank())
+                throw new IllegalArgumentException("invalid A2A receipt");
+            if (value.path("success").asBoolean()) settlement(value, "A2A receipt");
+            else if (!value.path("errorReason").isTextual()
+                    || value.path("errorReason").asText().isBlank())
+                throw new IllegalArgumentException("failed A2A receipt omitted reason");
+            boolean exists = false;
+            for (var receipt : receipts) exists |= receipt.equals(value);
+            if (!value.path("success").asBoolean() || !exists) receipts.add(value.deepCopy());
+        }
+        return receipts;
     }
 }

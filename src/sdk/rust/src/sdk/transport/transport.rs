@@ -231,6 +231,39 @@ pub(super) struct ProducerTraceContext {
 }
 
 impl ProducerTraceContext {
+    pub(crate) fn parent_context(headers: &BTreeMap<String, String>) -> opentelemetry::Context {
+        use opentelemetry::trace::TraceContextExt;
+        let current = opentelemetry::Context::current();
+        if current.span().span_context().is_valid() {
+            return current;
+        }
+        let value = headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("traceparent"))
+            .and_then(|(_, value)| Self::parse_traceparent(value));
+        if let Some((trace, span, flags)) = value {
+            if let (Ok(trace), Ok(span), Ok(flags)) = (
+                opentelemetry::trace::TraceId::from_hex(&trace),
+                opentelemetry::trace::SpanId::from_hex(&span),
+                u8::from_str_radix(&flags, 16),
+            ) {
+                let state = headers
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("tracestate"))
+                    .and_then(|(_, value)| value.parse().ok())
+                    .unwrap_or_default();
+                return current.with_remote_span_context(opentelemetry::trace::SpanContext::new(
+                    trace,
+                    span,
+                    opentelemetry::trace::TraceFlags::new(flags),
+                    true,
+                    state,
+                ));
+            }
+        }
+        current
+    }
+
     pub(crate) fn new(headers: &BTreeMap<String, String>) -> ProducerTraceContext {
         let parent = headers
             .get("traceparent")

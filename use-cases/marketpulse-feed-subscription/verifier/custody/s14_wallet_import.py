@@ -26,9 +26,7 @@ class E2ES14WalletImportVerifier:
         key = serialization.load_der_public_key(
             base64.urlsafe_b64decode(session["server_public_key"] + "==")
         )
-        private = hashlib.sha256(
-            ("custody-fixture-" + context.run_id).encode()
-        ).digest()
+        private = hashlib.sha256(("custody-setup-" + context.run_id).encode()).digest()
         label = f"agentvault.wallet-import.v2\0{session['session_id']}\0{wallet_id}\0secp256k1".encode()
         encrypted = key.encrypt(
             private,

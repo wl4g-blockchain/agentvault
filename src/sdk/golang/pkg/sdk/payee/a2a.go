@@ -137,8 +137,16 @@ func (middleware *PayeeMiddleware) prepareA2ACall(ctx context.Context, body []by
 	if err != nil {
 		return nil, err
 	}
+	encoded, err = json.Marshal(task)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot a2a.Task
+	if err := json.Unmarshal(encoded, &snapshot); err != nil {
+		return nil, err
+	}
 	return &mcpCall{ID: call.Envelope["id"], CredentialProtocol: selected, CredentialPayload: credential, CanonicalBody: canonical,
-		a2a: &a2aPaymentCall{context: ctx, store: store, task: task, version: version, protocol: operation.Protocol}}, nil
+		a2a: &a2aPaymentCall{context: ctx, store: store, task: &snapshot, version: version, protocol: operation.Protocol}}, nil
 }
 
 func (middleware *PayeeMiddleware) persistA2ATask(call *mcpCall, body []byte) error {
@@ -166,14 +174,66 @@ func (middleware *PayeeMiddleware) persistA2ATask(call *mcpCall, body []byte) er
 	if response.Result.Metadata == nil {
 		response.Result.Metadata = map[string]any{}
 	}
-	for _, key := range []string{"agentvault.payment.run_id", "agentvault.payment.scenario_id", "agentvault.payment.price_id"} {
-		if value, present := response.Result.Metadata[key]; present && value != call.a2a.task.Metadata[key] {
-			return errors.New("A2A handler changed payment scope")
+	for key, value := range response.Result.Metadata {
+		if strings.HasPrefix(key, "agentvault.payment.") {
+			old, exists := call.a2a.task.Metadata[key]
+			if !exists || !reflect.DeepEqual(value, old) {
+				return errors.New("handler changed payment scope")
+			}
 		}
-		response.Result.Metadata[key] = call.a2a.task.Metadata[key]
+	}
+	for key, value := range call.a2a.task.Metadata {
+		if strings.HasPrefix(key, "agentvault.payment.") {
+			response.Result.Metadata[key] = value
+		}
 	}
 	_, err = call.a2a.store.Save(call.a2a.context, response.Result, response.Result, previous, version)
 	return err
+}
+
+func (middleware *PayeeMiddleware) executingA2A(call *mcpCall, verification *model.PaymentVerification) (*a2a.Task, error) {
+	if call == nil || call.a2a == nil {
+		return nil, nil
+	}
+	meta := call.a2a.task.Metadata
+	previous, exists := meta["agentvault.payment.execution_hash"]
+	if exists && previous != verification.Intent.RequestHash {
+		return nil, errors.New("A2A execution belongs to another request")
+	}
+	state := call.a2a.task.Status.State
+	if !exists && (state == a2a.TaskStateCompleted || state == a2a.TaskStateFailed || state == a2a.TaskStateCanceled || state == a2a.TaskStateRejected) {
+		return nil, errors.New("terminal A2A Task has no execution binding")
+	}
+	if exists && (meta["agentvault.payment.execution_accepted"] == true || state == a2a.TaskStateCompleted || state == a2a.TaskStateFailed || state == a2a.TaskStateCanceled || state == a2a.TaskStateRejected) {
+		return call.a2a.task, nil
+	}
+	adapter, err := middleware.protocols.A2A(verification.Intent.Protocol)
+	if err != nil {
+		return nil, err
+	}
+	task, err := adapter.A2AVerified(call.a2a.task)
+	if err != nil {
+		return nil, err
+	}
+	if task.Metadata == nil {
+		task.Metadata = map[string]any{}
+	}
+	task.Metadata["agentvault.payment.execution_hash"] = verification.Intent.RequestHash
+	task.Metadata["agentvault.payment.execution_accepted"] = false
+	raw, err := json.Marshal(task)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot a2a.Task
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	call.a2a.task = &snapshot
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": task})
+	if err != nil {
+		return nil, err
+	}
+	return nil, middleware.persistA2ATask(call, body)
 }
 
 func (middleware *PayeeMiddleware) injectA2AReceipt(call *mcpCall, challenge *model.PaymentChallenge, payment *model.SettledIncomingPayment, body []byte) ([]byte, error) {
@@ -204,23 +264,25 @@ func (middleware *PayeeMiddleware) injectA2AReceipt(call *mcpCall, challenge *mo
 	if !ok || result["kind"] != "task" || result["id"] != string(call.a2a.task.ID) || result["contextId"] != call.a2a.task.ContextID {
 		return nil, errors.New("paid A2A handler must return its bound Task")
 	}
-	for _, name := range middleware.config.Protocols {
-		adapter, err := middleware.protocols.A2A(name)
-		if err != nil {
-			continue
-		}
-		if evidence, err := adapter.A2AMerchantEvidence(message, middleware.config.MaxBodyBytes); err != nil {
-			return nil, err
-		} else if evidence != nil {
-			return nil, errors.New("A2A handler attempted to supply payment evidence")
-		}
-	}
 	adapter, err := middleware.protocols.A2A(payment.Receipt.Protocol)
 	if err != nil {
 		return nil, err
 	}
-	if err := adapter.A2AInjectReceipt(message, challenge, payment, middleware.config.MaxBodyBytes); err != nil {
+	if err := adapter.A2AInjectReceipt(message, challenge, payment, middleware.config.MaxBodyBytes, call.a2a.task); err != nil {
 		return nil, err
+	}
+	for _, name := range middleware.config.Protocols {
+		other, err := middleware.protocols.A2A(name)
+		if err != nil {
+			continue
+		}
+		evidence, err := other.A2AMerchantEvidence(message, middleware.config.MaxBodyBytes)
+		if err != nil {
+			return nil, err
+		}
+		if evidence != nil && name != payment.Receipt.Protocol {
+			return nil, errors.New("handler supplied conflicting payment evidence")
+		}
 	}
 	encoded, err := json.Marshal(message)
 	if err != nil || int64(len(encoded)) > middleware.config.MaxBodyBytes {

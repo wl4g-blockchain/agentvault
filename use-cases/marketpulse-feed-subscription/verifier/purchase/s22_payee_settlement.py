@@ -8,6 +8,7 @@ PAYEE_EVENTS = (
     "agentvault.sdk.payee.intercepted",
     "agentvault.sdk.payee.challenge_created",
     "agentvault.sdk.payee.verified",
+    "agentvault.sdk.payee.executed",
     "agentvault.sdk.payee.settled",
     "agentvault.sdk.payee.resource_released",
 )
@@ -99,7 +100,7 @@ class E2ES22PayeeSettlementVerifier:
             )
         if (
             evidence.audit.get("paid_deliveries") != 2
-            or evidence.audit.get("merchant_delivery_status") != "delivered"
+            or evidence.audit.get("merchant_delivery_status") != "prepared"
         ):
             raise RuntimeError(
                 "MarketPulse released data without two durable settled deliveries"
@@ -113,7 +114,7 @@ class E2ES22PayeeSettlementVerifier:
             )
         return (
             f"verified {evidence.payee_language} PayeeMiddleware: each run is bound across intercept -> challenge -> "
-            f"real Facilitator verify -> settle -> resource release; runs={','.join(run_ids)} "
+            f"real Facilitator verify -> execute -> settle -> resource release; runs={','.join(run_ids)} "
             f"inbound_intents={','.join(inbound)}"
         )
 

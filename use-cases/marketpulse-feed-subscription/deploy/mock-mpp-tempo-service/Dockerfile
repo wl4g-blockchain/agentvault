@@ -2,7 +2,11 @@ ARG RUST_BUILDER_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${RUST_BUILDER_IMAGE} AS builder
 WORKDIR /build
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY migrations ./migrations
+COPY etc ./etc
+COPY use-cases/marketpulse-feed-subscription/deploy/mock-mpp-tempo-service/source ./use-cases/marketpulse-feed-subscription/deploy/mock-mpp-tempo-service/source
 RUN --mount=type=cache,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=manual-provider-target,sharing=locked,target=/build/target \
     if [ "$(du -sk /build/target | cut -f1)" -gt 20971520 ]; then cargo clean --target-dir /build/target; fi \

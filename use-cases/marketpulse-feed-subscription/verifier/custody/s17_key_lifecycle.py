@@ -16,7 +16,7 @@ class E2ES17KeyLifecycleVerifier:
         return Infra.transaction_contract(
             context,
             {
-                "sqlite": "storage::wallet::sqlite::tests::encrypted_versions_sign_only_through_intent_bound_active_keys",
-                "postgres": "storage::wallet::postgres::tests::migrates_schema_and_signs_only_through_intent_bound_active_keys",
+                "sqlite": "modules::wallet::storage::sqlite::tests::encrypted_versions_sign_only_through_intent_bound_active_keys",
+                "postgres": "modules::wallet::storage::postgres::tests::migrates_schema_and_signs_only_through_intent_bound_active_keys",
             },
         )

@@ -4,11 +4,11 @@
 
 验证 QuantStream 通过 AgentVault 购买 MarketPulse 新闻：覆盖 Rust、Go、Python、TypeScript、Java 五语言 SDK，HTTP 控制面，Anvil 上的 x402/EVM、Solana SPL 实付、MPP/Tempo charge 与交付恢复、A2A 边界和 Chromium Dashboard。完整隔离矩阵为 5×5×1=25 组，默认 simple 为 2×2×1=4 组。
 
-`deploy/` 按服务水平拆分，mock 的生产源码和依赖清单放在各自 `source/`，原生契约测试迁入所属纵向场景的 `contracts/`；SDK 仍引用仓库 `src/sdk/`。AgentVault 后端与 web/ 下的 Dockerfile 链接到正式部署文件；Helm 直接复用 deploy/helm/agentvault。PG、Jaeger 直接复用 deploy/helm/{postgres,jaeger} 及 deploy/docker/middleware/，use case 不保留独立中间件部署目录，只在 deploy/agentvault/config/ 保存 E2E 叠加配置。正式部署默认开启 PG、Redis、Jaeger，支持关闭并使用外部连接；shared-helm 目录仅保存共享叠加配置。
+`deploy/` 按服务水平拆分，mock 的生产源码和依赖清单放在各自 `source/`，原生契约测试迁入所属纵向场景的 `contracts/`；SDK 仍引用仓库 `src/sdk/`。AgentVault 后端与 web/ 下的 Dockerfile 链接到正式部署文件；Helm 直接复用 deploy/helm/agentvault。PG、Jaeger 直接复用 deploy/helm/agentvault/charts/ 及 deploy/docker/middleware/，use case 不保留独立中间件部署目录，只在 deploy/agentvault/config/ 保存 E2E 叠加配置。正式部署默认开启 PG、Redis、Jaeger，支持关闭并使用外部连接；shared-helm 目录仅保存共享叠加配置。
 
-`verifier/` 按场景纵向拆分，每个 `E2ES<NN><Description>Verifier` 由 runner 按 `deploy(context) → init(context) → verify(context)` 调用，可选阶段无需额外操作；失败也会关闭临时转发。部署通用能力放在 `util/`，支付业务编排及断言放在对应场景。共享上下文、身份、资源 fixture 与运行契约统一在 `verifier/context.py`。
+`verifier/` 按场景纵向拆分，每个 `E2ES<NN><Description>Verifier` 由 runner 按 `deploy(context) → init(context) → verify(context)` 调用，可选阶段无需额外操作；失败也会关闭临时转发。部署通用能力放在 `util/`，支付业务编排及断言放在对应场景。共享上下文、身份、资源 setup 与运行契约统一在 `verifier/context.py`。
 
-所有场景函数（包括解析、fixture 辅助函数）均归属对应 verifier 类，内部辅助类嵌套在所属类中；`util/` 只暴露清单内的工具类。`deploy` 启动依赖，`init` 完成链资金、ACL、目录资源导入及依赖这些数据的应用初始化，`verify` 执行支付请求和证据断言。Web 先部署预览服务，再加载报告派生的 API fixture。EVM 脚本、Solidity 源码和编译产物统一放在 `deploy/evm/source/`。
+所有场景函数（包括解析、setup 辅助函数）均归属对应 verifier 类，内部辅助类嵌套在所属类中；`util/` 只暴露清单内的工具类。`deploy` 启动依赖，`init` 完成链资金、ACL、目录资源导入及依赖这些数据的应用初始化，`verify` 执行支付请求和证据断言。Web 先部署预览服务，再加载报告派生的 API setup。EVM 脚本、Solidity 源码和编译产物统一放在 `deploy/evm/source/`。
 
 镜像唯一入口为 `util/images.py::E2EImagesDefinitions`，矩阵为 IN_CN_GFW（兼容 IN_GFW）/NON_GFW × macOS/Linux/Windows。自动模式直连探测 Docker Hub。所有环境默认 AMD64，仅 macOS 的 Solana 选择 `registry.cn-shenzhen.aliyuncs.com/wl4g/anza_solana:3.1.14-arm64`。Compose 注入环境与 build args，Helm 显式传递主容器和 sidecar 镜像。Docker 探测当前 native/OrbStack/Colima context；Kubernetes 探测 native Docker/containerd/K3s、OrbStack 和 Colima 镜像存储，导入时核对平台与摘要。不具备可验证本地镜像存储的远程节点会明确拒绝。
 
@@ -17,7 +17,7 @@
 
 新增纵向验收包括：授权投影、Origin、过期与稳定重放；审批决策边界；Price revision/历史约束；真实 RSA 钱包导入；签名身份隔离；交付恢复与已结算付款的进程重启。`budget-race`、`key-lifecycle`、`outbox-redelivery` 在 SQLite 和独立临时 PostgreSQL 数据库上执行真实领域/SQL 事务契约，补充实链购买证据，不把它们描述成 SQLite 的额外 HTTP/实链付款。身份场景用受控签发方测试真实 Vault AuthGuard Context 适配器，不声称已验收 AuthGuard IAM、opaque-scope resolver 或真实边缘 Gateway。
 
-`metrics`、`tracing`、`logs`、购买步骤及新增边界场景会自动在本轮先执行 `full`。购买窗口内抓取付款前后原始 OpenMetrics，交叉核对操作计数、Histogram 和签名/审批次数；Jaeger 对日志内每个 Trace ID 验证真实 SDK producer → Vault consumer 父子关系，E2E 固定 100% 采样；日志关联相同 run 在 SDK、Vault、商户的流转。观测证据在故障场景重启进程前完成采集，避免把重置后的计数当付款指标。`live-wallet` 自动先执行真实购买，再通过 Compose 服务或正式 Helm 前端部署生产 `web/Dockerfile` 镜像。Chromium 直接经过 Nginx 访问真实 API，不拦截浏览器请求；覆盖付款/收款记录及筛选、账本守恒与 SQL 核对、Client 归属、审批、健康检查、加密钱包托管及 Scenario + Policy 原子创建。截图和 HTTP 证据保存至 `live-wallet/`。Docker、Kubernetes CI 都执行 `matrix,live-wallet`，复用同一提交的 dirty Web 镜像。前端 Dockerfile 链接位于 `deploy/agentvault/web/`，E2E 私有路由仅公开两个管理健康探针；原 `web` 保留报告派生 fixture，用于矩阵展示验收。
+`metrics`、`tracing`、`logs`、购买步骤及新增边界场景会自动在本轮先执行 `full`。购买窗口内抓取付款前后原始 OpenMetrics，交叉核对操作计数、Histogram 和签名/审批次数；Jaeger 对日志内每个 Trace ID 验证真实 SDK producer → Vault consumer 父子关系，E2E 固定 100% 采样；日志关联相同 run 在 SDK、Vault、商户的流转。观测证据在故障场景重启进程前完成采集，避免把重置后的计数当付款指标。`live-wallet` 自动先执行真实购买，再通过 Compose 服务或正式 Helm 前端部署生产 `web/Dockerfile` 镜像。Chromium 直接经过 Nginx 访问真实 API，不拦截浏览器请求；覆盖付款/收款记录及筛选、账本守恒与 SQL 核对、Client 归属、审批、健康检查、加密钱包托管及 Scenario + Policy 原子创建。截图和 HTTP 证据保存至 `live-wallet/`。Docker、Kubernetes CI 都执行 `matrix,live-wallet`，复用同一提交的 dirty Web 镜像。前端 Dockerfile 链接位于 `deploy/agentvault/web/`，E2E 私有路由仅公开两个管理健康探针；原 `web` 保留报告派生 setup，用于矩阵展示验收。
 
 ```text
 marketpulse-feed-subscription/
@@ -26,7 +26,7 @@ marketpulse-feed-subscription/
 ├── docker-compose.yaml
 ├── deploy/
 │   ├── agentvault/{Dockerfile->production,Dockerfile.dockerignore->production,config/,docker-compose.yaml}
-│   ├── <case-fixture>/{Dockerfile,docker-compose.yaml,helm/}
+│   ├── <case-setup>/{Dockerfile,docker-compose.yaml,helm/}
 │   ├── evm/{source/{src/,artifacts/,*.sh},Dockerfile,docker-compose.yaml,helm/}
 │   ├── <mock-service>/{source/,Dockerfile,docker-compose.yaml,helm/}
 │   ├── mock-payee-marketpulse-shared-helm/{e2e-envoy.configmap.yaml,e2e-values.yaml}
@@ -89,7 +89,7 @@ PYTHONPATH="$CASE/deploy/mock-payee-marketpulse-python-service/source" python -m
 node --test "$CASE/verifier/approval/contracts/quantstream_ui/approval_support.test.mjs"
 ```
 
-先准备本地 SDK 和组件依赖，再运行原生套件。GFW 矩阵的第三方镜像全部显式使用 Aliyun 镜像，不再静默回退海外；NON_GFW 使用上游官方仓库，仅 macOS Solana 和本地构建的 fixture 例外。自定义产物镜像地址保留；切换网络时重新投影已生成的默认值。本地 `solana:3.1.14-arm64` 别名不会被当作 Docker Hub 地址拉取。
+先准备本地 SDK 和组件依赖，再运行原生套件。GFW 矩阵的第三方镜像全部显式使用 Aliyun 镜像，不再静默回退海外；NON_GFW 使用上游官方仓库，仅 macOS Solana 和本地构建的 setup 例外。自定义产物镜像地址保留；切换网络时重新投影已生成的默认值。本地 `solana:3.1.14-arm64` 别名不会被当作 Docker Hub 地址拉取。
 
 ## 报告真实性、完整性与可靠性复验
 
@@ -97,7 +97,7 @@ node --test "$CASE/verifier/approval/contracts/quantstream_ui/approval_support.t
 
 每轮输出到 `reports/<UTC-run-id>/`，从 `summary.md` 进入各场景证据。失败轮次可能留下诊断文件，不能视为通过。矩阵证据包含不可变的 `matrix-plan.json` 与原子写入的 `matrix-cases/case-NN.json`，恢复时拒绝 scope/backend 变更。`E2EReportHelper.archive` 默认保留最近 20 个完成轮次，旧轮次移入 `reports/archive/`；当前与指定证据轮次受保护。历史报告保留原始路径、日志和时间。
 
-复验时逐项关联 run_id、intent、wallet、scenario、交易 hash、PG 双向账本、业务 SQLite 交付记录与独立链 RPC。完整矩阵应有 50 个唯一 payer/payee/transport 组合，每组包含签名、结算、余额同步及网关余额断言。恢复应复用原结算且交付一次，SQLite 必须通过 backup 获取含已提交 WAL 的一致快照并只读检查。
+复验时逐项关联 run_id、intent、wallet、scenario、交易 hash、PG 双向账本、业务 SQLite 交付记录与独立链 RPC。当前完整矩阵应有 25 个唯一 payer/payee/HTTP 组合，Rust/Go 简单矩阵为 4 个组合，每组包含签名、结算、余额同步及网关余额断言。恢复应复用持久化业务结果与原 Run，幂等结算后释放响应一次，SQLite 必须通过 backup 获取含已提交 WAL 的一致快照并只读检查。
 
 Web 截图证明浏览器操作与展示，历史矩阵 API 路由不构成独立实链证明；A2A SDK 边界测试也不能替代实链购买报告。以下保留完整人工复验步骤与已知范围限制。
 
@@ -149,7 +149,7 @@ python3 "$E2E_DIR/runner.py" run --deployer kubernetes -s manual \
   --skip-build --timeout 1800
 ```
 
-链、Vault 和 Token 已就绪，仅服务 rollout 因镜像/PVC 时序失败时，使用以下恢复入口。它读取既有公开 fixture，冻结原镜像引用，只恢复 15 个商户、5 个 suspended payer 模板及 UI；不 cleanup、不导入 Vault、不重建链、不发起付款。部署阶段在安装应用前已原子保存公开链身份，失败后仍可恢复。
+链、Vault 和 Token 已就绪，仅服务 rollout 因镜像/PVC 时序失败时，使用以下恢复入口。它读取既有公开 setup，冻结原镜像引用，只恢复 15 个商户、5 个 suspended payer 模板及 UI；不 cleanup、不导入 Vault、不重建链、不发起付款。部署阶段在安装应用前已原子保存公开链身份，失败后仍可恢复。
 
 ```bash
 python3 "$E2E_DIR/runner.py" run --deployer kubernetes -s manual-services \
@@ -295,12 +295,12 @@ python3 "$E2E_DIR/runner.py" run --deployer kubernetes -s manual-payment \
 
 `--transport` 只选择 SDK→Vault 的内部控制面；`--message-protocol` 才选择付款业务调用的 MCP/A2A。Payer 只知道 Client/Scenario，不接受人工指定 Wallet 或私钥。Vault 从对应 Policy 的两个成员中选择可签名钱包。
 
-显式添加 `--fail-after-settlement` 可验收已有的结算后交付恢复流程；默认关闭。该选项把 payer 的 `QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT` 设为 `once`，并在 `request.json` 记录选择，不增加支付状态机。下例预期首次结算后的业务交付返回 503，SDK 沿同一 run 重试后成功，仍只有一笔链上交易和两条方向 payment Ledger；以该次日志和 RPC/账本证据核实，不能只凭退出码判断恢复成功。
+显式添加 `--fail-after-verification` 可验收验证后、结算前的执行失败恢复；默认关闭。该选项把 payer 的 `QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION` 设为 `once`，并在 `request.json` 记录选择，不增加支付状态机。下例预期首次验证后的业务执行返回 503，该次不调用结算；SDK 沿同一 run 重试执行成功后才结算，最终只有一笔链上交易和两条方向 payment Ledger；以该次日志和 RPC/账本证据核实，不能只凭退出码判断恢复成功。
 
 ```bash
 python3 "$E2E_DIR/runner.py" run --deployer kubernetes -s manual-payment \
   --payment-profile evm --message-protocol mcp --transport http \
-  --payer-language python --payee-language java --fail-after-settlement --timeout 900
+  --payer-language python --payee-language java --fail-after-verification --timeout 900
 ```
 
 付款命令成功只会在核对两条方向 Intent、两条 payment Ledger、实际交易回执和精确余额/Gas 后标记 `verified`。失败时仍保留 `payment/manual/<Job>/request.json`、付款前 `before.json`、有界脱敏 `payer.log` 和 `failure.json`；失败阶段及 Job 身份可复核，不会把异常转换成成功。准备阶段若尚未取得余额快照，`before.json` 可能不存在。
@@ -536,11 +536,11 @@ print('logs=',json.dumps(r['logs'],indent=2))
 PY
 ```
 
-回执必须来自 Facilitator 发往 E2EUSDC 的成功交易，包含 ERC-20 Transfer。区间内 Facilitator 原生币减量等于所有支付交易 Gas 之和；fixture 部署和 mint 的 Gas 不计入支付区间。
+回执必须来自 Facilitator 发往 E2EUSDC 的成功交易，包含 ERC-20 Transfer。区间内 Facilitator 原生币减量等于所有支付交易 Gas 之和；setup 部署和 mint 的 Gas 不计入支付区间。
 
 ### 8. Solana 的 E2EUSDC 是什么
 
-这里使用标准 SPL Token Program 下的 6 位 mint，程序 ID 为 `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`。没有自研 Solana Token 合约，因此不应伪造一份 E2EUSDC.rs。对应实现为：`verifier/acceptance/s29_retained_purchase.py` 中 `E2ES29RetainedPurchaseVerifier.ManualChainFixture.solana()`；自动门禁的初始化也在 `verifier/solana_settlement/s26_exact_settlement.py`。
+这里使用标准 SPL Token Program 下的 6 位 mint，程序 ID 为 `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`。没有自研 Solana Token 合约，因此不应伪造一份 E2EUSDC.rs。对应实现为：`verifier/acceptance/s29_retained_purchase.py` 中 `E2ES29RetainedPurchaseVerifier.ManualChainSetup.solana()`；自动门禁的初始化也在 `verifier/solana_settlement/s26_exact_settlement.py`。
 
 Solana 的官方模型是程序提供代币指令、mint 标识一种代币、Token Account 保存某个 owner 的余额；官方文档也提供 `spl-token create-token/create-account/mint` 的流程。[Solana Token 模型](https://solana.com/docs/tokens)、[SPL Token 参考](https://www.solana-program.com/docs/token)。
 
@@ -556,10 +556,10 @@ manual 的后续部署使用 `RUST_LOG=warn` 和 v3.1.14 官方布尔参数 `--l
 
 ```bash
 export SOLANA_WALLET=go-primary
-export PUBLIC_FIXTURE="$E2E_DIR/reports/.runtime/manual-public.json"
-export MINT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["solana"]["mint"])' "$PUBLIC_FIXTURE")"
-export PAYER_ATA="$(python3 -c 'import json,os,sys; print(json.load(open(sys.argv[1]))["solana"]["accounts"][os.environ["SOLANA_WALLET"]])' "$PUBLIC_FIXTURE")"
-export RECIPIENT_ATA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["solana"]["accounts"]["recipient"])' "$PUBLIC_FIXTURE")"
+export PUBLIC_SETUP="$E2E_DIR/reports/.runtime/manual-public.json"
+export MINT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["solana"]["mint"])' "$PUBLIC_SETUP")"
+export PAYER_ATA="$(python3 -c 'import json,os,sys; print(json.load(open(sys.argv[1]))["solana"]["accounts"][os.environ["SOLANA_WALLET"]])' "$PUBLIC_SETUP")"
+export RECIPIENT_ATA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["solana"]["accounts"]["recipient"])' "$PUBLIC_SETUP")"
 export SOLANA_SIGNATURE='<pay_intent.tx_hash>'
 curl -fsS -H 'Content-Type: application/json' \
   --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$MINT\",{\"encoding\":\"jsonParsed\"}]}" \
@@ -602,7 +602,7 @@ python3 "$E2E_DIR/runner.py" run --deployer kubernetes -s manual-matrix \
 
 逐项切换 `evm/solana/tempo`、`mcp/a2a`、`http` 可覆盖 3×2×1×25=150 个购买组合。不要把命令列表当成执行结果，已完成范围以该轮报告、Job、两端 Intent、Ledger 和链上回执为准。预算/余额不足会按真实策略进入审批或失败，不会被测试代码直接改成成功。
 
-历史 `matrix --e2e-sdk-scope full` 是五语言×五语言×两 Transport=50 个隔离的 x402/EVM/MCP Case；每 Case 两笔购买。它每次重置独立 Case 数据和链；不能与 manual 并发使用同一组 Namespace。
+当前 `matrix --e2e-sdk-scope full` 是五语言×五语言×HTTP=25 个隔离的 x402/EVM/MCP Case；每 Case 两笔购买。它每次重置独立 Case 数据和链；不能与 manual 并发使用同一组 Namespace。
 
 本轮真实报文定位后的修复包括：
 
@@ -698,3 +698,10 @@ PY
 ```bash
 python3 "$E2E_DIR/runner.py" cleanup --deployer kubernetes
 ```
+
+五种 SDK 统一采用 verify → execute → settle：业务代码接收
+`PaymentVerification`，按同一 run 持久化业务响应后返回；中间件确认结算后再释放成功响应。
+A2A 持久化受理异步任务即视为 execute，结算响应丢失后从 TaskStore 重放，避免重复入队。
+`runner.py -s a2a` 同时覆盖五种 SDK 的阶段 spans/metrics 与结算响应丢失恢复。
+生产 PostgreSQL、Redis、Jaeger 仅使用 `deploy/helm/agentvault/charts/` 中锁定的官方归档；
+Kubernetes E2E 复用相同归档，通过独立 values 和 Secret 覆盖环境配置。

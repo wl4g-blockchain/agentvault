@@ -22,8 +22,9 @@ let response = paid_http
     .await?;
 ```
 
-For a payee, build the Axum layer once and keep the settled payment in request
-extensions for the business handler:
+For a payee, build the Axum layer once. The handler receives
+`Extension<PaymentVerification>` after verify; it executes or durably accepts its
+Task before middleware calls settle and releases the buffered successful response:
 
 ```rust,ignore
 let layer = vault.payee(PayeeConfig::default())?.axum(vec![

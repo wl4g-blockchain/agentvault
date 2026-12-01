@@ -29,9 +29,10 @@ the Java examples use Spring Boot 4.0.8.
 
 `PayerMiddleware` owns 402 detection, stable operation identity, approval wait,
 credential-origin binding, bounded retry, and settlement-response reporting.
-`PayeeMiddleware` owns Price-bound Challenge creation, Credential verification,
-settlement, and paid-request context injection. Framework adapters only convert
-native request and response types.
+`PayeeMiddleware` owns Price-bound Challenge creation and the single
+verify → execute → settle workflow. Framework adapters inject the verified
+payment, buffer the business response, and release it with a receipt after
+settlement succeeds.
 
 Each language exposes one `AgentVault` facade. Business code selects a
 transport once, calls `vault.payer(config)` or `vault.payee(config)`, and then
@@ -83,13 +84,75 @@ Use a durable host TaskStore for restart recovery. Rust's upstream `a2a-types`
 provides wire types only, so implement the SDK's small `A2aTaskStore` port over the
 host store; the other languages directly use their upstream TaskStore contract.
 
-The handler receives a credential-stripped request after Vault verify/settle,
-and must return the bound native Task. Settlement receipt metadata is owned by
-middleware: handler-supplied receipts and changed task/context bindings fail
-closed. A JSON-RPC business error after settlement becomes a failed Task carrying
-that error and the confirmed receipt. Payer reports that receipt to Vault as a
-locator; Vault still requires independent settlement evidence before accounting.
-A2A Task completion and payment settlement are separate outcomes.
+The handler receives a credential-stripped request after Vault verification. It
+must return the bound native Task. A successful synchronous result, or durable
+acceptance of a `submitted`/`working` Task, completes the execute phase. Background
+worker completion is a separate application concern. Merely starting an untracked
+background coroutine does not establish durable acceptance.
+
+The order in all five SDKs is **verify → execute → settle**. The core `protect`
+method takes an execution callback that receives `PaymentVerification` and returns
+whether execution succeeded or the task was durably accepted. Business failure or
+an exception prevents settlement. HTTP adapters require a bounded, nonstreaming
+response; MCP/A2A adapters also validate the native result and SDK-owned metadata
+before settlement. They release successful responses with settlement evidence only
+after Vault confirms settlement. Native business failures pass through without a
+fabricated receipt. The handler can obtain the verification context through:
+
+| SDK | Verified request context |
+| --- | --- |
+| Go | `adapter.VerificationFromRequest(request)` (standard HTTP) / `adapter.VerificationFromContext(ctx)` (Gin) |
+| Rust | Axum `Extension<PaymentVerification>` |
+| Python | `FastPayeeMiddleware.verified_payment(scope)` |
+| TypeScript | `res.locals.agentvaultVerification` |
+| Java | request attribute `SpringInterceptorPayeeMiddleware.VERIFICATION_ATTRIBUTE` |
+
+A2A checkpoints the verified request hash and accepted Task in the host TaskStore
+before calling settle. If the settlement response is lost, retry the same run and
+request: middleware reuses the accepted Task and the same idempotent settlement,
+without enqueueing it again. Preserve the application TaskStore across restarts.
+The store must provide the durability/concurrency guarantees of the host task
+scheduler; middleware does not make arbitrary external business effects atomic.
+HTTP/MCP handlers must similarly persist their own execution result under the
+stable `run_id` before returning, so that retries reuse it. A timeout after settle
+means an **unknown financial outcome**, not a refund or proof of no charge.
+
+Settlement metadata belongs to middleware. Unchanged payment metadata from its
+trusted TaskStore snapshot is accepted; handler-added payment evidence or changed
+task/context bindings fail closed. Payer reports confirmed receipts as locators;
+Vault still requires independent settlement evidence before accounting.
+Verification rejection returns `payment-failed` with a failed receipt, without
+reporting successful settlement or releasing the payer reservation. Receipt
+history retains failed attempts and deduplicates repeated success evidence.
+One Task remains bound to one run/scenario/price; multiple distinct successful
+transactions are rejected as ambiguous. Ordinary Task queries pass through
+before payment context is required.
+
+### Payment observability
+
+All SDKs use the host application's OpenTelemetry providers. Set
+`telemetry_enabled` (`telemetryEnabled` in TypeScript/Java, `TelemetryEnabled` in
+Go) in `PayeeConfig`; the default is enabled. Install/configure the host tracer,
+meter and OTLP or Prometheus exporter before constructing the middleware. The SDK
+does not start a metrics listener or replace a host provider. With no configured
+provider the official OpenTelemetry APIs are no-ops.
+
+Each paid flow creates `agentvault.sdk.payee` and child spans `.verify`, `.execute`
+and `.settle`, and propagates W3C Trace Context to Vault. Instruments are identical:
+
+| Instrument | Type / unit | Attributes |
+| --- | --- | --- |
+| `agentvault.sdk.payee.stage.operations` | counter / `{operation}` | `phase`, `protocol`, `outcome` |
+| `agentvault.sdk.payee.stage.duration` | histogram / seconds | `phase`, `protocol`, `outcome` |
+| `agentvault.sdk.payee.stage.active` | up/down counter | `phase`, `protocol` |
+
+Outcomes distinguish `success`, `failure`, `rejected`, `unknown` and `skipped`.
+Skipped downstream phases increment the operations counter without inventing a
+latency or span. Settlement transport errors are `unknown`; execute errors never
+increment successful settlement. `run_id` is a span/log attribute, never a metrics
+label. Credentials, response bodies and raw exception text are excluded. Configure
+an official Prometheus exporter/bridge in the host to expose these instruments;
+exporters may normalize dots and append unit/counter suffixes.
 
 Streaming (`message/stream`), the A2A 1.0 method names and nested AP2 payments are
 explicitly unsupported for automatic payment. They are never replayed or silently
@@ -119,12 +182,12 @@ ownership stay with the host application.
 
 ### Reproducible SDK acceptance
 
-The shared [A2A fixture](tests/payment_protocol_a2a.json) defines native x402/MPP
+The shared [A2A contract](tests/payment_protocol_a2a.json) defines native x402/MPP
 messages and the complete HTTP × protocol × role contract. Mirrored
 `model/a2a`, `payer/a2a`, `payee/a2a` tests in each SDK execute both sides through
 the actual HTTP adapters. They cover Task continuation, stable operation hashes,
 Bearer preservation, extension negotiation, protocol conflicts, unsupported calls
-and receipts after business failure. Java covers JDK, MVC and WebFlux; Go covers
+execution failures, accepted-task replay, settlement response loss and phase metrics. Java covers JDK, MVC and WebFlux; Go covers
 net/http and Gin. These tests use a controlled Vault port and are **SDK boundary
 acceptance**, not proof of chain settlement or new mainnet transactions.
 
@@ -138,4 +201,4 @@ python3 use-cases/marketpulse-feed-subscription/runner.py -s a2a --timeout 600
 The separate `mpp-tempo`, `x402-solana` and full MarketPulse scenarios validate
 production Vault custody, SQL transactions, local-chain transfers, reconciliation
 and balance/gas conservation. Their results must not be replaced by the shared
-wire fixture or the SDK boundary tests.
+wire contract or the SDK boundary tests.

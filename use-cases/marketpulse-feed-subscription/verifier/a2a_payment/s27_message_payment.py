@@ -34,8 +34,6 @@ class E2ES27MessagePaymentVerifier:
                     "-p",
                     "2",
                     "-json",
-                    "-run",
-                    "(?i)a2a",
                     "./tests/model",
                     "./tests/payer",
                     "./tests/payee",
@@ -51,7 +49,7 @@ class E2ES27MessagePaymentVerifier:
                     "-t",
                     "tests/agentvault",
                     "-p",
-                    "a2a_test.py",
+                    "*_test.py",
                 ],
                 "typescript": [
                     "node",
@@ -60,15 +58,19 @@ class E2ES27MessagePaymentVerifier:
                     "--test",
                     "--test-reporter=tap",
                     *[
-                        f"tests/agentvault/{role}/a2a_test.ts"
-                        for role in ("model", "payer", "payee")
+                        str(path.relative_to(self.root / "typescript"))
+                        for path in sorted(
+                            (self.root / "typescript/tests/agentvault").rglob(
+                                "*_test.ts"
+                            )
+                        )
                     ],
                 ],
                 "java": [
                     "mvn",
                     "-B",
                     "-q",
-                    "-Dtest=A2a*Test",
+                    "-Dtest=*Test",
                     "-DfailIfNoTests=true",
                     "test",
                 ],
@@ -77,7 +79,6 @@ class E2ES27MessagePaymentVerifier:
                     "test",
                     "--locked",
                     "--lib",
-                    "a2a",
                     "--",
                     "--nocapture",
                 ],
@@ -97,7 +98,7 @@ class E2ES27MessagePaymentVerifier:
                 )
             if language == "java":
                 reports = list(
-                    (root / "target" / "surefire-reports").glob("TEST-*A2a*Test.xml")
+                    (root / "target" / "surefire-reports").glob("TEST-*.xml")
                 )
                 count = 0
                 for report in reports:
@@ -182,13 +183,17 @@ class E2ES27MessagePaymentVerifier:
                         "seconds": round(time.monotonic() - started, 2),
                     }
                 )
-            fixture = self.root / "tests" / "payment_protocol_a2a.json"
+            contract = self.root / "tests" / "payment_protocol_a2a.json"
             result = {
                 "scope": "SDK HTTP adapters with controlled Vault ports",
                 "a2a": "0.3 message/send",
                 "protocols": ["x402-v2", "mpp-tempo-charge"],
                 "languages": evidence,
-                "fixture_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
+                "contract_sha256": hashlib.sha256(contract.read_bytes()).hexdigest(),
+                "execution": json.loads(contract.read_text())["execution"]["stages"],
+                "observability": json.loads(contract.read_text())["execution"][
+                    "metrics"
+                ],
                 "chain_settlement": False,
             }
             (directory / "evidence.json").write_text(

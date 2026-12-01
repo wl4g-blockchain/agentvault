@@ -12,7 +12,7 @@ pub struct IngestionJob {
     database: String,
     yesterday_cron: String,
     realtime_cron: String,
-    fail_after_settlement_once: bool,
+    fail_after_verification_once: bool,
 }
 
 impl IngestionJob {
@@ -32,7 +32,7 @@ impl IngestionJob {
             database,
             yesterday_cron: optional_env("QUANTSTREAM_YESTERDAY_CRON", "0 0 2 * * *"),
             realtime_cron: optional_env("QUANTSTREAM_REALTIME_CRON", "0 */1 * * * *"),
-            fail_after_settlement_once: env::var("QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT")
+            fail_after_verification_once: env::var("QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION")
                 .is_ok_and(|value| value == "once"),
         })
     }
@@ -66,7 +66,7 @@ impl IngestionJob {
     pub async fn run_once(&self, run_id: &str) -> Result<(), DynError> {
         let free = self.ingest_yesterday_news(run_id).await?;
         let paid = self
-            .ingest_realtime_news(run_id, self.fail_after_settlement_once)
+            .ingest_realtime_news(run_id, self.fail_after_verification_once)
             .await?;
         persist_run(&self.database, run_id, &free, &paid)?;
         println!("QuantStream Rust completed run {run_id}");

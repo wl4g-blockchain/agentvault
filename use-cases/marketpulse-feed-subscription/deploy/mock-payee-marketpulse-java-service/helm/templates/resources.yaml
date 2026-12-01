@@ -65,6 +65,14 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.probe.enabled }}
+          startupProbe:
+{{- if eq .Values.probe.type "http" }}
+            httpGet: { path: {{ .Values.probe.path | quote }}, port: {{ .Values.probe.port }} }
+{{- else }}
+            tcpSocket: { port: {{ .Values.probe.port }} }
+{{- end }}
+            periodSeconds: {{ .Values.probe.periodSeconds }}
+            failureThreshold: 36
           readinessProbe:
 {{- if eq .Values.probe.type "http" }}
             httpGet: { path: {{ .Values.probe.path | quote }}, port: {{ .Values.probe.port }} }

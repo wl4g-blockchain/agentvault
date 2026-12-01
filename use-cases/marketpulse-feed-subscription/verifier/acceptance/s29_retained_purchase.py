@@ -184,7 +184,7 @@ class E2ES29RetainedPurchaseVerifier:
                 "AGENTVAULT_APPROVAL_TIMEOUT_SECONDS": "900",
             }
 
-    class ManualChainFixture:
+    class ManualChainSetup:
         def __init__(self, deployer):
             self.deployer = deployer
 
@@ -337,7 +337,7 @@ class E2ES29RetainedPurchaseVerifier:
         def tempo_wallets(self) -> tuple[dict, dict]:
             # Deterministic E2E-only keys 101..111 are separate from Anvil's ten
             # payer keys and dev revenue/faucet addresses. Production never uses
-            # this fixture. Only their public addresses enter reports.
+            # this setup. Only their public addresses enter reports.
             pairs = [
                 (language, slot)
                 for language in LANGUAGES
@@ -362,7 +362,7 @@ class E2ES29RetainedPurchaseVerifier:
                 or len({address.lower() for address in addresses}) != 11
             ):
                 raise RuntimeError(
-                    "manual Tempo fixture requires eleven distinct EVM addresses"
+                    "manual Tempo setup requires eleven distinct EVM addresses"
                 )
             secrets, wallet_addresses, key_envs = {}, {}, {}
             for (language, slot), key, address in zip(
@@ -381,15 +381,15 @@ class E2ES29RetainedPurchaseVerifier:
                 "tempo_key_envs": key_envs,
             }, secrets
 
-        def fund_tempo(self, fixture: dict) -> dict:
+        def fund_tempo(self, setup: dict) -> dict:
             d = self.deployer
             transactions = {}
             with d._forward_service(
                 PAYMENT_NAMESPACE, "manual-payment-provider", 8087
             ) as port:
-                for wallet_id, address in fixture["tempo_wallet_addresses"].items():
+                for wallet_id, address in setup["tempo_wallet_addresses"].items():
                     if not re.fullmatch(r"0x[0-9A-Fa-f]{40}", address):
-                        raise RuntimeError("invalid Tempo fixture wallet address")
+                        raise RuntimeError("invalid Tempo setup wallet address")
                     status, _, raw = d._http(
                         f"http://127.0.0.1:{port}/fund",
                         "POST",
@@ -876,15 +876,15 @@ class E2ES29RetainedPurchaseVerifier:
 
         def initialize(self) -> dict:
             self._initialize_base()
-            solana, keys = E2ES29RetainedPurchaseVerifier.ManualChainFixture(
+            solana, keys = E2ES29RetainedPurchaseVerifier.ManualChainSetup(
                 self
             ).solana()
             self.manual_secrets = {
                 k: v for k, v in keys.items() if k.startswith("HELPER_SECRET_")
             }
-            self.manual_secrets["HELPER_SECRET_MANUAL_MPP_CHALLENGE"] = (
-                "manual-e2e-mpp-challenge-key-32-bytes-only"
-            )
+            self.manual_secrets[
+                "HELPER_SECRET_MANUAL_MPP_CHALLENGE"
+            ] = "manual-e2e-mpp-challenge-key-32-bytes-only"
             self._bootstrap_manifests()
             self._apply_config_map(
                 AGENTVAULT_NAMESPACE,
@@ -896,9 +896,9 @@ class E2ES29RetainedPurchaseVerifier:
                 },
             )
             self._install_provider(solana, keys["SOLANA_FACILITATOR_KEYPAIR"])
-            funding = E2ES29RetainedPurchaseVerifier.ManualChainFixture(
-                self
-            ).fund_tempo(solana)
+            funding = E2ES29RetainedPurchaseVerifier.ManualChainSetup(self).fund_tempo(
+                solana
+            )
             self._configure_vault(solana)
             state = {
                 "run_id": self.context.run_id,
@@ -1046,12 +1046,11 @@ class E2ES29RetainedPurchaseVerifier:
                                 arg
                                 for arg in source["args"]
                                 if arg.split("=", 1)[0]
-                                not in {"--reset", "-r", "--log"}
+                                not in {"--reset", "-r", "--log", "--limit-ledger-size"}
                             ]
-                            + ["--log"],
+                            + ["--log", "--limit-ledger-size=1000000"],
                             "env": {"RUST_LOG": "warn"},
                             "persistence": {"enabled": True, "existingClaim": claim},
-                            "resources": {"limits": {"cpu": "500m"}},
                         }
                     )
                 )
@@ -1069,9 +1068,8 @@ class E2ES29RetainedPurchaseVerifier:
                 E2EImagesDefinitions.reference("volume-helper", self.environment),
             }
             for component in (
-                "postgres",
-                "emqx",
-                "jaeger",
+                "postgres-helm",
+                "jaeger-helm",
                 "anvil",
                 "solana",
                 "facilitator",
@@ -1283,9 +1281,9 @@ class E2ES29RetainedPurchaseVerifier:
             for role in ("payer", "payee"):
                 domain[role]["x402"]["assets"].append(xasset)
                 domain[role]["mpp"].update(enabled=True, assets=[masset])
-            domain["payee"]["x402"]["facilitator"]["base_url"] = (
-                "http://127.0.0.1:8087/x402/"
-            )
+            domain["payee"]["x402"]["facilitator"][
+                "base_url"
+            ] = "http://127.0.0.1:8087/x402/"
             domain["payee"]["x402"]["facilitator"]["timeout"] = "60s"
             domain["payee"]["mpp"].update(
                 realm="agentvault-manual",
@@ -1490,8 +1488,8 @@ class E2ES29RetainedPurchaseVerifier:
                     payer, payee, profile, message, transport
                 )
             )
-            environment["QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT"] = (
-                "once" if self.context.fail_after_settlement else ""
+            environment["QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION"] = (
+                "once" if self.context.fail_after_verification else ""
             )
             settings = {
                 **self._image_values(f"payer-{payer}"),
@@ -1552,7 +1550,7 @@ class E2ES29RetainedPurchaseVerifier:
                 "profile": profile,
                 "message": message,
                 "transport": self.context.transport,
-                "fail_after_settlement": self.context.fail_after_settlement,
+                "fail_after_verification": self.context.fail_after_verification,
             }
             (directory / "request.json").write_text(
                 json.dumps(identity, indent=2) + "\n"

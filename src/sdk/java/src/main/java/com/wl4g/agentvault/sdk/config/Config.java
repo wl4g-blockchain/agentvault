@@ -63,15 +63,18 @@ public final class Config {
         }
     }
 
-    public record PayeeConfig(int maxBodyBytes, List<String> protocols) {
+    public record PayeeConfig(int maxBodyBytes, List<String> protocols, boolean telemetryEnabled) {
+        public PayeeConfig(int maxBodyBytes, List<String> protocols) {
+            this(maxBodyBytes, protocols, true);
+        }
+
         public PayeeConfig(int maxBodyBytes) {
             this(maxBodyBytes, List.of("x402", "mpp"));
         }
 
         public PayeeConfig {
-            if (maxBodyBytes <= 0) throw new IllegalArgumentException(
-                "payee middleware body limit must be positive"
-            );
+            if (maxBodyBytes <= 0)
+                throw new IllegalArgumentException("payee middleware body limit must be positive");
             protocols = validateProtocols(protocols);
         }
 

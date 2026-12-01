@@ -95,3 +95,27 @@ fn canonical_body_is_independent_of_metadata_and_task_insertion_order() {
         json!(u64::MAX)
     );
 }
+
+#[test]
+fn a2a_receipt_history_preserves_failures_and_rejects_ambiguity() {
+    let contract: Value = serde_json::from_str(include_str!("../../../tests/payment_protocol_a2a.json")).unwrap();
+    let registry = PaymentProtocolFactory::new().create(&["x402".into()]).unwrap();
+    let adapter = registry.get("x402").unwrap();
+    let mut response = contract["protocols"]["x402"]["settled_response"].clone();
+    let success = response["result"]["status"]["message"]["metadata"]["x402.payment.receipts"][0].clone();
+    response["result"]["status"]["message"]["metadata"]["x402.payment.receipts"] =
+        json!([contract["failed_receipt"], success, success]);
+    assert!(adapter.a2a_evidence(&response, 65536).unwrap().is_some());
+    let mut other = success.clone();
+    other["transaction"] = json!("0x2222");
+    response["result"]["status"]["message"]["metadata"]["x402.payment.receipts"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    assert!(adapter.a2a_evidence(&response, 65536).is_err());
+    response["result"]["status"]["message"]["metadata"]["x402.payment.status"] = json!("payment-failed");
+    response["result"]["status"]["message"]["metadata"]["x402.payment.receipts"] = json!([contract["failed_receipt"]]);
+    assert!(adapter.a2a_evidence(&response, 65536).unwrap().is_none());
+    response["result"]["status"]["message"]["metadata"]["x402.payment.receipts"][0]["errorReason"] = json!("");
+    assert!(adapter.a2a_evidence(&response, 65536).is_err());
+}

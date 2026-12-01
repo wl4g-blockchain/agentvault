@@ -16,7 +16,7 @@ class E2ES16BudgetRaceVerifier:
         return Infra.transaction_contract(
             context,
             {
-                "sqlite": "storage::payment::sqlite::tests::serializes_budget_reservations_and_posts_settlement_atomically",
-                "postgres": "storage::payment::postgres::tests::serializes_budget_and_commits_settlement_ledger_and_outbox_atomically",
+                "sqlite": "modules::payment::storage::sqlite::tests::serializes_budget_reservations_and_posts_settlement_atomically",
+                "postgres": "modules::payment::storage::postgres::tests::serializes_budget_and_commits_settlement_ledger_and_outbox_atomically",
             },
         )

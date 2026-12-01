@@ -299,3 +299,40 @@ func TestSharedA2AContract(t *testing.T) {
 		}
 	}
 }
+
+func TestA2AReceiptHistoryPreservesFailuresAndRejectsAmbiguity(t *testing.T) {
+	raw, err := os.ReadFile("../../../tests/payment_protocol_a2a.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract map[string]any
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &protocol.X402Adapter{}
+	response := contract["protocols"].(map[string]any)["x402"].(map[string]any)["settled_response"].(map[string]any)
+	meta := response["result"].(map[string]any)["status"].(map[string]any)["message"].(map[string]any)["metadata"].(map[string]any)
+	success := meta["x402.payment.receipts"].([]any)[0].(map[string]any)
+	meta["x402.payment.receipts"] = []any{contract["failed_receipt"], success, success}
+	if value, err := adapter.A2AMerchantEvidence(response, 65536); err != nil || value == nil {
+		t.Fatal(value, err)
+	}
+	other := map[string]any{}
+	for key, value := range success {
+		other[key] = value
+	}
+	other["transaction"] = "0x2222"
+	meta["x402.payment.receipts"] = append(meta["x402.payment.receipts"].([]any), other)
+	if _, err := adapter.A2AMerchantEvidence(response, 65536); err == nil {
+		t.Fatal("ambiguous receipt accepted")
+	}
+	meta["x402.payment.status"] = "payment-failed"
+	meta["x402.payment.receipts"] = []any{contract["failed_receipt"]}
+	if value, err := adapter.A2AMerchantEvidence(response, 65536); err != nil || value != nil {
+		t.Fatal(value, err)
+	}
+	contract["failed_receipt"].(map[string]any)["errorReason"] = ""
+	if _, err := adapter.A2AMerchantEvidence(response, 65536); err == nil {
+		t.Fatal("malformed failure accepted")
+	}
+}

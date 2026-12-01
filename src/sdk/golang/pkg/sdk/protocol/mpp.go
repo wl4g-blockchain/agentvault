@@ -88,7 +88,31 @@ func (adapter *MppAdapter) A2AMerchantEvidence(message map[string]any, limit int
 	return adapter.MCPMerchantEvidence(meta, limit)
 }
 
-func (adapter *MppAdapter) A2AInjectReceipt(message map[string]any, challenge *model.PaymentChallenge, payment *model.SettledIncomingPayment, _ int64) error {
+func (adapter *MppAdapter) A2AVerified(task *a2a.Task) (*a2a.Task, error) {
+	raw, err := json.Marshal(task)
+	if err != nil {
+		return nil, err
+	}
+	var result a2a.Task
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	result.Status.State = a2a.TaskStateWorking
+	return &result, nil
+}
+
+func (adapter *MppAdapter) A2AValidateResponse(message map[string]any, _ *a2a.Task, _ int64) error {
+	meta, err := (a2aWire{}).rootMetadata(message)
+	if err != nil {
+		return err
+	}
+	if _, exists := meta[mppReceiptMetaKey]; exists {
+		return errors.New("handler supplied MPP receipt")
+	}
+	return nil
+}
+
+func (adapter *MppAdapter) A2AInjectReceipt(message map[string]any, challenge *model.PaymentChallenge, payment *model.SettledIncomingPayment, _ int64, _ ...*a2a.Task) error {
 	meta, err := (a2aWire{}).rootMetadata(message)
 	if err != nil {
 		return err

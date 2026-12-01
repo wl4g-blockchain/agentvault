@@ -16,6 +16,8 @@ pub enum Error {
     NotFound(String),
     #[error("payment conflict: {0}")]
     PaymentConflict(String),
+    #[error("payment reconciliation lease is no longer owned by this worker")]
+    ReconciliationLeaseLost,
     #[error("payment policy denied the operation: {0}")]
     PolicyDenied(String),
     #[error("invalid payment state transition: {0}")]

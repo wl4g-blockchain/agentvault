@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 
+	"github.com/a2aproject/a2a-go/a2a"
 	"github.com/a2aproject/a2a-go/a2asrv"
 	"github.com/wl4g-blockchain/agentvault/src/sdk/golang/pkg/sdk/model"
 	"github.com/wl4g-blockchain/agentvault/src/sdk/golang/pkg/sdk/protocol"
@@ -44,6 +48,7 @@ func NewStandardMCPToolRouteWithProtocol(
 }
 
 type standardPaymentKey struct{}
+type standardVerificationKey struct{}
 
 type standardMCPResponseCapture struct {
 	header http.Header
@@ -51,94 +56,6 @@ type standardMCPResponseCapture struct {
 	status int
 	limit  int64
 	err    error
-}
-
-type standardReceiptResponseWriter struct {
-	http.ResponseWriter
-	receiptHeaders  map[string]string
-	evidenceHeaders []string
-	status          int
-	committed       bool
-	rejected        bool
-}
-
-func (StdHttpMiddleware) newStandardReceiptResponseWriter(
-	writer http.ResponseWriter,
-	receiptHeaders map[string]string,
-	evidenceHeaders []string,
-) *standardReceiptResponseWriter {
-	return &standardReceiptResponseWriter{
-		ResponseWriter: writer, receiptHeaders: receiptHeaders, evidenceHeaders: evidenceHeaders,
-	}
-}
-
-func (writer *standardReceiptResponseWriter) WriteHeader(status int) {
-	writer.commit(status)
-}
-
-func (writer *standardReceiptResponseWriter) Write(value []byte) (int, error) {
-	if !writer.committed {
-		writer.commit(http.StatusOK)
-	}
-	if writer.rejected {
-		return len(value), nil
-	}
-	return writer.ResponseWriter.Write(value)
-}
-
-func (writer *standardReceiptResponseWriter) Flush() {
-	if !writer.committed {
-		writer.commit(http.StatusOK)
-	}
-	if !writer.rejected {
-		if flusher, ok := writer.ResponseWriter.(http.Flusher); ok {
-			flusher.Flush()
-		}
-	}
-}
-
-func (writer *standardReceiptResponseWriter) Unwrap() http.ResponseWriter {
-	return writer.ResponseWriter
-}
-
-func (writer *standardReceiptResponseWriter) finish() {
-	if !writer.committed {
-		writer.commit(http.StatusOK)
-	}
-}
-
-func (writer *standardReceiptResponseWriter) released() bool {
-	return !writer.rejected && writer.status >= http.StatusOK && writer.status < http.StatusMultipleChoices
-}
-
-func (writer *standardReceiptResponseWriter) commit(status int) {
-	if writer.committed {
-		return
-	}
-	writer.committed = true
-	for name := range writer.Header() {
-		for _, owned := range writer.evidenceHeaders {
-			if strings.EqualFold(name, owned) {
-				writer.rejected = true
-				writer.status = http.StatusBadGateway
-				for _, evidence := range writer.evidenceHeaders {
-					writer.Header().Del(evidence)
-				}
-				writer.Header().Set("Content-Type", "application/json")
-				writer.Header().Del("Content-Length")
-				writer.ResponseWriter.WriteHeader(http.StatusBadGateway)
-				_, _ = writer.ResponseWriter.Write([]byte(
-					`{"error":{"code":"SETTLEMENT_EVIDENCE_INVALID","message":"paid handler attempted to supply settlement evidence"}}`,
-				))
-				return
-			}
-		}
-	}
-	for name, value := range writer.receiptHeaders {
-		writer.Header().Set(name, value)
-	}
-	writer.status = status
-	writer.ResponseWriter.WriteHeader(status)
 }
 
 func (capture *standardMCPResponseCapture) Header() http.Header { return capture.header }
@@ -265,10 +182,34 @@ func (middleware *StdHttpMiddleware) Handler(next http.Handler) http.Handler {
 				return
 			}
 		}
-		outcome, err := middleware.Protect(request.Context(), model.PayeeOperation{
+		operation := model.PayeeOperation{
 			ScenarioID: route.ScenarioID, RunID: runID,
 			PriceID: route.PriceID, Resource: route.Resource, Origin: route.Origin,
 			Protocol: route.Protocol, RequestHash: middleware.requestHash(request, requestBody), CredentialPayload: payload,
+		}
+		capture := &standardMCPResponseCapture{header: writer.Header().Clone(), limit: middleware.maxBodyBytes}
+		parent := request.Context()
+		if !trace.SpanContextFromContext(parent).IsValid() {
+			parent = propagation.TraceContext{}.Extract(parent, propagation.HeaderCarrier(request.Header))
+		}
+		outcome, err := middleware.Protect(parent, operation, func(stageCtx context.Context, verification *model.PaymentVerification) (bool, error) {
+			request = request.WithContext(context.WithValue(stageCtx, standardVerificationKey{}, verification))
+			replay, err := middleware.executingA2A(call, verification)
+			if err != nil {
+				return false, err
+			}
+			if replay != nil {
+				capture.header.Set("Content-Type", "application/json")
+				if err := json.NewEncoder(capture).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": replay}); err != nil {
+					return false, err
+				}
+				return replay.Metadata["agentvault.payment.execution_accepted"] == true || replay.Status.State == a2a.TaskStateCompleted, nil
+			}
+			if call != nil {
+				middleware.replayBody(request, call.CanonicalBody)
+			}
+			next.ServeHTTP(capture, request)
+			return middleware.accepted(call, capture)
 		})
 		if err != nil {
 			var rejected *PaymentRejectedError
@@ -298,35 +239,30 @@ func (middleware *StdHttpMiddleware) Handler(next http.Handler) http.Handler {
 			}
 			return
 		}
+		if outcome.Outcome == "execution_failed" {
+			middleware.release(writer, capture, capture.body.Bytes())
+			return
+		}
 		if outcome.Outcome != "authorized" || outcome.Payment == nil {
-			(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "SETTLEMENT_INVALID", "AgentVault returned an invalid protection outcome")
+			(StdHttpMiddleware{}).writeStandardError(writer, 502, "SETTLEMENT_INVALID", "invalid protection outcome")
 			return
 		}
-		request = request.WithContext(context.WithValue(request.Context(), standardPaymentKey{}, outcome.Payment))
+		responseBody := capture.body.Bytes()
 		if call != nil {
-			middleware.replayBody(request, call.CanonicalBody)
-			if middleware.serveMCPResult(writer, request, next, call, outcome.Challenge, outcome.Payment) {
-				slog.Info("payee middleware released protected MCP resource",
-					"event.name", "agentvault.sdk.payee.resource_released", "run.id", runID,
-					"payment.intent_id", outcome.Payment.Intent.ID)
+			responseBody, err = middleware.injectMCPReceipt(call, outcome.Challenge, outcome.Payment, responseBody)
+		} else {
+			var receipt protocol.HTTPResponse
+			receipt, err = adapter.Receipt(outcome.Payment)
+			for key, value := range receipt.Headers {
+				capture.header.Set(key, value)
 			}
-			return
 		}
-		receipt, err := adapter.Receipt(outcome.Payment)
 		if err != nil {
-			(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "SETTLEMENT_EVIDENCE_INVALID", err.Error())
+			(StdHttpMiddleware{}).writeStandardError(writer, 502, "SETTLEMENT_EVIDENCE_INVALID", err.Error())
 			return
 		}
-		receiptWriter := (StdHttpMiddleware{}).newStandardReceiptResponseWriter(
-			writer, receipt.Headers, middleware.MerchantEvidenceHeaderNames(),
-		)
-		next.ServeHTTP(receiptWriter, request)
-		receiptWriter.finish()
-		if receiptWriter.released() {
-			slog.Info("payee middleware released protected resource",
-				"event.name", "agentvault.sdk.payee.resource_released", "run.id", runID,
-				"payment.intent_id", outcome.Payment.Intent.ID)
-		}
+		middleware.release(writer, capture, responseBody)
+		slog.Info("payee released resource", "event.name", "agentvault.sdk.payee.resource_released", "run.id", runID, "payment.intent_id", outcome.Payment.Intent.ID)
 	})
 }
 
@@ -353,62 +289,99 @@ func (middleware *StdHttpMiddleware) writeMCPChallenge(
 	_, _ = writer.Write(body)
 }
 
-func (middleware *StdHttpMiddleware) serveMCPResult(
-	writer http.ResponseWriter,
-	request *http.Request,
-	next http.Handler,
-	call *mcpCall,
-	challenge *model.PaymentChallenge,
-	payment *model.SettledIncomingPayment,
-) bool {
-	capture := &standardMCPResponseCapture{header: make(http.Header), limit: middleware.maxBodyBytes}
-	next.ServeHTTP(capture, request)
-	// a2a-go 0.3's non-streaming JSON-RPC handler leaves Content-Type unset.
-	// This explicitly configured carrier still undergoes bounded JSON-RPC and
-	// Task binding validation before any response is released.
+func (capture *standardMCPResponseCapture) Flush() {
+	capture.err = errors.New("paid response cannot flush before settlement")
+}
+
+func (middleware *StdHttpMiddleware) accepted(call *mcpCall, capture *standardMCPResponseCapture) (bool, error) {
+	if capture.err != nil {
+		return false, capture.err
+	}
+	if capture.status == 0 {
+		capture.status = 200
+	}
+	if middleware.hasMerchantEvidenceHeader(capture.header) {
+		return false, errors.New("handler supplied payment headers")
+	}
+	accepted := capture.status >= 200 && capture.status < 300
+	if call == nil {
+		return accepted, nil
+	}
+	if encoding := capture.header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
+		return false, errors.New("paid message response must be unencoded")
+	}
 	if call.a2a != nil && capture.header.Get("Content-Type") == "" {
 		capture.header.Set("Content-Type", "application/json")
 	}
-	if capture.err != nil ||
-		!strings.HasPrefix(strings.ToLower(capture.header.Get("Content-Type")), "application/json") {
-		(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "MCP_RESPONSE_INVALID", "paid MCP handlers must return a bounded application/json result")
-		return false
+	if !strings.HasPrefix(strings.ToLower(capture.header.Get("Content-Type")), "application/json") {
+		return false, errors.New("message response must be application/json")
 	}
-	if middleware.hasMerchantEvidenceHeader(capture.header) {
-		(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "MCP_RESPONSE_INVALID", "paid MCP handler attempted to supply settlement evidence")
-		return false
+	message, _, err := middleware.decodeMCPResponse(call, capture.body.Bytes(), false)
+	if err != nil {
+		return false, err
 	}
-	if capture.status < http.StatusOK || capture.status >= http.StatusMultipleChoices {
-		if _, _, err := middleware.decodeMCPResponse(call, capture.body.Bytes(), false); err != nil {
-			(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "MCP_RESPONSE_INVALID", err.Error())
-			return false
+	if _, exists := message["error"]; exists {
+		return false, nil
+	}
+	if call.a2a != nil {
+		if err := middleware.protocols.ValidateA2AResponse(message, call.a2a.task, middleware.maxBodyBytes); err != nil {
+			return false, err
 		}
-		for name, values := range capture.header {
-			for _, value := range values {
-				writer.Header().Add(name, value)
+		result, _ := message["result"].(map[string]any)
+		metadata, _ := result["metadata"].(map[string]any)
+		for key, value := range metadata {
+			if strings.HasPrefix(key, "agentvault.payment.") && !reflect.DeepEqual(call.a2a.task.Metadata[key], value) {
+				return false, errors.New("handler changed payment scope")
 			}
 		}
-		writer.WriteHeader(capture.status)
-		_, _ = writer.Write(capture.body.Bytes())
-		return false
+		status, _ := result["status"].(map[string]any)
+		successful := status["state"] == "submitted" || status["state"] == "working" || status["state"] == "completed"
+		if successful {
+			if metadata == nil {
+				metadata = map[string]any{}
+				result["metadata"] = metadata
+			}
+			metadata["agentvault.payment.execution_accepted"] = true
+			call.a2a.task.Metadata["agentvault.payment.execution_accepted"] = true
+			encoded, err := json.Marshal(message)
+			if err != nil {
+				return false, err
+			}
+			capture.body.Reset()
+			_, _ = capture.body.Write(encoded)
+		}
+		if err := middleware.persistA2ATask(call, capture.body.Bytes()); err != nil {
+			return false, err
+		}
+		state := status["state"]
+		return accepted && (state == "submitted" || state == "working" || state == "completed"), nil
 	}
-	body, err := middleware.injectMCPReceipt(call, challenge, payment, capture.body.Bytes())
-	if err != nil {
-		(StdHttpMiddleware{}).writeStandardError(writer, http.StatusBadGateway, "SETTLEMENT_EVIDENCE_INVALID", err.Error())
-		return false
+	result, _ := message["result"].(map[string]any)
+	if value, exists := result["isError"]; exists {
+		if _, ok := value.(bool); !ok {
+			return false, errors.New("invalid MCP result")
+		}
 	}
+	return accepted && result["isError"] != true, nil
+}
+
+func (middleware *StdHttpMiddleware) release(writer http.ResponseWriter, capture *standardMCPResponseCapture, body []byte) {
+	writer.Header().Del("Content-Length")
 	for name, values := range capture.header {
-		if strings.EqualFold(name, "Content-Length") {
-			continue
-		}
-		for _, value := range values {
-			writer.Header().Add(name, value)
+		if !strings.EqualFold(name, "Content-Length") {
+			writer.Header()[name] = values
 		}
 	}
-	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(capture.status)
 	_, _ = writer.Write(body)
-	return true
+}
+
+func (StdHttpMiddleware) VerificationFromRequest(request *http.Request) (*model.PaymentVerification, bool) {
+	if request == nil {
+		return nil, false
+	}
+	value, ok := request.Context().Value(standardVerificationKey{}).(*model.PaymentVerification)
+	return value, ok
 }
 
 func PaymentFromRequest(request *http.Request) (*model.SettledIncomingPayment, bool) {
@@ -436,6 +409,7 @@ func (middleware *StdHttpMiddleware) writeChallenge(writer http.ResponseWriter, 
 }
 
 func (StdHttpMiddleware) writeStandardError(writer http.ResponseWriter, status int, code, message string) {
+	writer.Header().Del("Content-Length")
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})

@@ -203,11 +203,22 @@ impl PaymentProtocol for MppAdapter {
             limit,
         )
     }
+    fn a2a_validate_response(&self, message: &Value, _previous: Option<&a2a_types::Task>) -> Result<()> {
+        if message["_meta"]
+            .get(self.mcp_receipt_metadata_key().unwrap_or_default())
+            .is_some()
+        {
+            return Err(A2aCall::invalid("handler supplied MPP receipt"));
+        }
+        Ok(())
+    }
+
     fn a2a_inject_receipt(
         &self,
         message: &mut Value,
         challenge: &PaymentChallenge,
         payment: &SettledIncomingPayment,
+        _task: Option<&a2a_types::Task>,
     ) -> Result<()> {
         let value = self.mcp_receipt(challenge, payment)?;
         let meta = A2aCall::metadata(message, true)?;

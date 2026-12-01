@@ -14,6 +14,7 @@ public final class A2a {
     public static final ObjectMapper JSON =
             new ObjectMapper()
                     .findAndRegisterModules()
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     public record Call(ObjectNode wire) {

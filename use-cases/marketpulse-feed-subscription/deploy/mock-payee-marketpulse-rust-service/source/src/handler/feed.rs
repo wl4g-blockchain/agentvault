@@ -1,4 +1,4 @@
-use agentvault_sdk::SettledIncomingPayment;
+use agentvault_sdk::PaymentVerification;
 use axum::{
     body::{Body, Bytes},
     extract::{Extension, State},
@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::storage::feed::{DeliveryState, FeedSqliteRepository, StoredSettlement};
+use crate::storage::feed::{DeliveryState, FeedSqliteRepository, StoredVerification};
 
 #[derive(Clone)]
 pub struct FeedHandler {
@@ -65,7 +65,7 @@ struct McpResponse {
 
 pub async fn mcp(
     State(handler): State<FeedHandler>,
-    payment: Option<Extension<SettledIncomingPayment>>,
+    payment: Option<Extension<PaymentVerification>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response<Body> {
@@ -92,7 +92,7 @@ pub async fn mcp(
 
 pub(super) fn call_tool(
     handler: &FeedHandler,
-    payment: Option<SettledIncomingPayment>,
+    payment: Option<PaymentVerification>,
     headers: &HeaderMap,
     body: &[u8],
     id: Value,
@@ -110,7 +110,7 @@ pub(super) fn call_tool(
 
 fn paid_realtime(
     handler: &FeedHandler,
-    payment: Option<SettledIncomingPayment>,
+    payment: Option<PaymentVerification>,
     headers: &HeaderMap,
     body: &[u8],
     id: Value,
@@ -120,9 +120,9 @@ fn paid_realtime(
     };
     let request_hash = FeedSqliteRepository::request_hash(body);
     match handler.storage.delivery(run_id, &request_hash) {
-        Ok(DeliveryState::Delivered { response: replay }) => return json(StatusCode::OK, replay),
-        Ok(DeliveryState::Settled(settlement)) => {
-            return deliver(handler, run_id, &request_hash, id, &settlement);
+        Ok(DeliveryState::Prepared { response: replay }) => return json(StatusCode::OK, replay),
+        Ok(DeliveryState::Verified(verification)) => {
+            return deliver(handler, run_id, &request_hash, id, &verification);
         }
         Ok(DeliveryState::New) => {}
         Err(message) => return response(StatusCode::CONFLICT, &error(id, -32009, &message)),
@@ -130,26 +130,26 @@ fn paid_realtime(
     let Some(payment) = payment else {
         return response(
             StatusCode::PAYMENT_REQUIRED,
-            &error(id, -32005, "settled payment is required"),
+            &error(id, -32005, "verified payment is required"),
         );
     };
-    let settlement = match StoredSettlement::from_payment(run_id, &payment) {
-        Ok(settlement) => settlement,
+    let verification = match StoredVerification::from_payment(run_id, &payment) {
+        Ok(verification) => verification,
         Err(message) => return response(StatusCode::CONFLICT, &error(id, -32009, &message)),
     };
-    if let Err(message) = handler.storage.record_settled(run_id, &request_hash, &settlement) {
+    if let Err(message) = handler.storage.record_verified(run_id, &request_hash, &verification) {
         return response(StatusCode::CONFLICT, &error(id, -32009, &message));
     }
-    if handler.allow_failure_injection && header_text(headers, "x-e2e-fail-after-settlement") == Some("once") {
+    if handler.allow_failure_injection && header_text(headers, "x-e2e-fail-after-verification") == Some("once") {
         if let Err(message) = handler.storage.record_failure_injection(run_id, &request_hash) {
             return text(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
         return response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &error(id, -32004, "injected delivery failure after settlement"),
+            &error(id, -32004, "injected execution failure after verification"),
         );
     }
-    deliver(handler, run_id, &request_hash, id, &settlement)
+    deliver(handler, run_id, &request_hash, id, &verification)
 }
 
 fn deliver(
@@ -157,17 +157,17 @@ fn deliver(
     run_id: &str,
     request_hash: &str,
     id: Value,
-    settlement: &StoredSettlement,
+    verification: &StoredVerification,
 ) -> Response<Body> {
     let news = match handler.storage.realtime_news(20) {
         Ok(news) => news,
         Err(message) => return text(StatusCode::INTERNAL_SERVER_ERROR, &message),
     };
-    let encoded = match serde_json::to_string(&tool_result(id, &news, true, Some(&settlement.intent_id))) {
+    let encoded = match serde_json::to_string(&tool_result(id, &news, true, Some(&verification.intent_id))) {
         Ok(encoded) => encoded,
         Err(error) => return text(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     };
-    if let Err(message) = handler.storage.record_delivered(run_id, request_hash, &encoded) {
+    if let Err(message) = handler.storage.record_prepared(run_id, request_hash, &encoded) {
         return text(StatusCode::INTERNAL_SERVER_ERROR, &message);
     }
     json(StatusCode::OK, encoded)

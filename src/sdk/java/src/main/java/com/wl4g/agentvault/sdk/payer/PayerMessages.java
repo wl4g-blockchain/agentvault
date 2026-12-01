@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Payer.AuthorizedPayment;
 import com.wl4g.agentvault.sdk.model.Payer.PayerRequestContext;
@@ -114,7 +113,7 @@ final class PayerMessages {
         } catch (JsonProcessingException error) {
             throw new IOException("paid JSON-RPC response is not valid JSON", error);
         }
-        if (!PayerMiddleware.boundMcpResponse(message, call.id(), true))
+        if (!PayerMiddleware.boundMcpResponse(message, call.id(), false))
             throw new IOException("paid JSON-RPC response has no matching result");
         if (call.a2a() != null) {
             core.a2a().report(context, authorized, call.a2a(), message, headers);
@@ -122,6 +121,9 @@ final class PayerMessages {
         }
         JsonNode metadata = message.path("result").path("_meta");
         core.reportMcp(
-                context, authorized, metadata.isObject() ? metadata : JSON.createObjectNode());
+                context,
+                authorized,
+                metadata.isObject() ? metadata : JSON.createObjectNode(),
+                !message.has("error") && !message.path("result").path("isError").asBoolean(false));
     }
 }

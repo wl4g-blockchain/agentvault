@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import tarfile
+import yaml
 
 
 class E2EOtherDefinitions:
@@ -62,12 +64,47 @@ class E2EOtherDefinitions:
     @classmethod
     def component_chart(cls, component: str) -> Path:
         if component in cls.PRODUCTION_MIDDLEWARE:
-            return cls.REPOSITORY_ROOT / "deploy/helm" / component
+            name = {"postgres": "postgresql", "jaeger": "jaeger"}[component]
+            lock = yaml.safe_load((cls.AGENTVAULT_CHART / "Chart.lock").read_text())
+            dependency = next(
+                item for item in lock["dependencies"] if item["name"] == name
+            )
+            return (
+                cls.AGENTVAULT_CHART / "charts" / f'{name}-{dependency["version"]}.tgz'
+            )
         return (
             cls.AGENTVAULT_CHART
             if component == "agentvault"
             else cls.DEPLOY_ROOT / component / "helm"
         )
+
+    @classmethod
+    def chart_component(cls, chart: Path) -> str:
+        if chart.resolve() == cls.AGENTVAULT_CHART.resolve():
+            return "agentvault"
+        for component in cls.PRODUCTION_MIDDLEWARE:
+            if chart == cls.component_chart(component):
+                return component
+        return chart.parent.name if chart.name == "helm" else chart.name
+
+    @staticmethod
+    def chart_text(chart: Path, name: str) -> str:
+        if chart.suffix != ".tgz":
+            return (chart / name).read_text(encoding="utf-8")
+        with tarfile.open(chart, "r:gz") as archive:
+            candidates = [
+                item
+                for item in archive.getmembers()
+                if item.isfile()
+                and len(Path(item.name).parts) == 2
+                and Path(item.name).name == name
+            ]
+            if len(candidates) != 1:
+                raise ValueError(f"upstream chart has no unique {name}: {chart}")
+            content = archive.extractfile(candidates[0])
+            if content is None:
+                raise ValueError(f"cannot read upstream chart document: {chart}/{name}")
+            return content.read().decode("utf-8")
 
     @classmethod
     def matrix_languages(cls, scope: str) -> tuple[str, ...]:

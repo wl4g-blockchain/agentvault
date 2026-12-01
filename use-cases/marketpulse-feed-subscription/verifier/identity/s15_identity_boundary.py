@@ -8,7 +8,7 @@ import time
 
 from util.constant import E2EOtherDefinitions as Project
 
-from verifier.context import ConsoleResourceFixture, VerificationContext, payer_identity
+from verifier.context import ConsoleResourceSetup, VerificationContext, payer_identity
 from verifier.infra.s00_infrastructure import E2ES00InfrastructureVerifier as Infra
 
 
@@ -74,7 +74,7 @@ class E2ES15IdentityBoundaryVerifier:
     @staticmethod
     def verify(context: VerificationContext) -> str:
         runtime = Infra.session(context)
-        resources = ConsoleResourceFixture.load_agentvault_resources(
+        resources = ConsoleResourceSetup.load_agentvault_resources(
             Project.AGENTVAULT_CONFIG / "init.import.yaml"
         )
         merchant = next(
@@ -161,6 +161,6 @@ class E2ES15IdentityBoundaryVerifier:
                 "cross-client Price denied",
                 "conflicting identity headers denied",
                 "explicit open mode restored",
-                "issuer fixture: no AuthGuard IAM or gateway claim",
+                "issuer setup: no AuthGuard IAM or gateway claim",
             ],
         )

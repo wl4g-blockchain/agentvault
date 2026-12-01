@@ -5,18 +5,18 @@ RPC_URL=${E2E_EVM_RPC_URL:-http://anvil:8545}
 DEPLOYER_PRIVATE_KEY=${E2E_EVM_DEPLOYER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
 TOKEN_ADDRESS=${E2E_EVM_USDC_ADDRESS:-0x5FbDB2315678afecb367f032d93F642f64180aa3}
 INITIAL_SUPPLY=${E2E_EVM_PAYER_INITIAL_USDC:-1000000000000}
-BYTECODE_FILE=${E2E_EVM_USDC_BYTECODE:-/fixture/artifacts/E2EUSDC.bin}
-ARTIFACT_MANIFEST=${E2E_EVM_ARTIFACT_MANIFEST:-/fixture/artifacts/contracts.sha256}
+BYTECODE_FILE=${E2E_EVM_USDC_BYTECODE:-/setup/artifacts/E2EUSDC.bin}
+ARTIFACT_MANIFEST=${E2E_EVM_ARTIFACT_MANIFEST:-/setup/artifacts/contracts.sha256}
 
 die() {
-  printf 'EVM fixture error: %s\n' "$*" >&2
+  printf 'EVM setup error: %s\n' "$*" >&2
   exit 1
 }
 
 test -r "$BYTECODE_FILE" || die "missing compiled E2EUSDC bytecode: $BYTECODE_FILE"
 test -r "$ARTIFACT_MANIFEST" || die "missing EVM artifact checksum manifest"
 (cd "$(dirname "$ARTIFACT_MANIFEST")" && sha256sum --check "$(basename "$ARTIFACT_MANIFEST")") \
-  >/dev/null || die "EVM fixture artifact checksum verification failed"
+  >/dev/null || die "EVM setup artifact checksum verification failed"
 test "$(cast chain-id --rpc-url "$RPC_URL")" = "31337" || die "unexpected EVM chain id"
 
 PAYER_PRIVATE_KEYS=(
@@ -50,7 +50,7 @@ test "${#PAYER_ADDRESSES[@]}" = "10" || die "exactly ten payer wallets are requi
 # canonical Base runtime bytecode at the same addresses on the ephemeral Anvil
 # chain. The payment below never grants or uses Permit2 allowances.
 while IFS='|' read -r address artifact; do
-  runtime=$(tr -d '\r\n' <"/fixture/artifacts/$artifact")
+  runtime=$(tr -d '\r\n' <"/setup/artifacts/$artifact")
   test -n "$runtime" || die "empty canonical x402 dependency: $artifact"
   cast rpc --rpc-url "$RPC_URL" anvil_setCode "$address" "0x${runtime#0x}" >/dev/null
   test "$(cast code --rpc-url "$RPC_URL" "$address")" != "0x" || \

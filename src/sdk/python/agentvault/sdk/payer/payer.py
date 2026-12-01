@@ -11,18 +11,39 @@ from typing import Awaitable, Callable, Mapping, TypeVar
 
 from ..config import PayerConfig
 from ..model import (
-    AuthorizationOutcome, AuthorizedPayment, AuthorizePaymentRequest, AuthorizePaymentResponse,
-    BalanceQuery, OperationContext, PayerHttpRequest, PayerHttpResponse, PayerRequestContext,
-    PaymentBalance, PaymentIntent, PaymentReceipt, PaymentRequired, ReportOutboundResponseRequest,
-    ReportOutboundResponseResponse, ProtocolEvidence,
+    AuthorizationOutcome,
+    AuthorizedPayment,
+    AuthorizePaymentRequest,
+    AuthorizePaymentResponse,
+    BalanceQuery,
+    OperationContext,
+    PayerHttpRequest,
+    PayerHttpResponse,
+    PayerRequestContext,
+    PaymentBalance,
+    PaymentIntent,
+    PaymentReceipt,
+    PaymentRequired,
+    ReportOutboundResponseRequest,
+    ReportOutboundResponseResponse,
+    ProtocolEvidence,
 )
 from ..protocol import McpMetadata, PaymentProtocolFactory
 from ..transport import VaultTransport
 
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$")
 _RESERVED_HEADERS = {
-    "host", "content-length", "connection", "transfer-encoding", "upgrade",
-    "proxy-authorization", "proxy-authenticate", "te", "trailer", "accept", "content-type",
+    "host",
+    "content-length",
+    "connection",
+    "transfer-encoding",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "accept",
+    "content-type",
 }
 _LOG = logging.getLogger("agentvault.sdk")
 _ResponseT = TypeVar("_ResponseT")
@@ -40,16 +61,22 @@ class PayerMiddleware:
 
     def a2a(self) -> "A2APayerMiddleware":
         from .a2a import A2APayerMiddleware
+
         return A2APayerMiddleware(self)
 
-    def standard(self, *, timeout: float = 30.0,
-              client: "httpx.AsyncClient | None" = None) -> "HttpxPayerMiddleware":
+    def standard(
+        self, *, timeout: float = 30.0, client: "httpx.AsyncClient | None" = None
+    ) -> "HttpxPayerMiddleware":
         from .standard import HttpxPayerMiddleware
 
         return HttpxPayerMiddleware(self, timeout=timeout, client=client)
 
-    def authorize(self, request: PayerHttpRequest, response: PayerHttpResponse,
-                  operation: PayerRequestContext) -> AuthorizedPayment | None:
+    def authorize(
+        self,
+        request: PayerHttpRequest,
+        response: PayerHttpResponse,
+        operation: PayerRequestContext,
+    ) -> AuthorizedPayment | None:
         if response.status != 402:
             return None
         original = request
@@ -63,11 +90,14 @@ class PayerMiddleware:
         required = PaymentRequired(
             origin=request.origin,
             resource=request.url,
-            content_type=PayerMiddleware._header(response.headers, "content-type") or "application/json",
+            content_type=PayerMiddleware._header(response.headers, "content-type")
+            or "application/json",
             headers=dict(response.headers),
             body=challenge_body,
-            protocol_hint=PayerMiddleware._header(response.headers, "payment-protocol") or None,
-            expires_at=PayerMiddleware._header(response.headers, "payment-expires-at") or None,
+            protocol_hint=PayerMiddleware._header(response.headers, "payment-protocol")
+            or None,
+            expires_at=PayerMiddleware._header(response.headers, "payment-expires-at")
+            or None,
         )
         if required.protocol_hint is not None:
             self._protocols.get(required.protocol_hint)
@@ -77,12 +107,21 @@ class PayerMiddleware:
         )
         for event in ("payment_required", "signing_requested"):
             name = f"agentvault.sdk.payer.{event}"
-            _LOG.info("%s run.id=%s", name, operation.run_id,
-                      extra={"event_name": name, "run_id": operation.run_id})
+            _LOG.info(
+                "%s run.id=%s",
+                name,
+                operation.run_id,
+                extra={"event_name": name, "run_id": operation.run_id},
+            )
         response = self._authorize_until_terminal(authorization_request)
         if response.authorization.outcome is AuthorizationOutcome.DENIED:
-            raise PermissionError(f"AgentVault denied payment: {response.authorization.reason or 'policy denied'}")
-        if response.authorization.outcome is not AuthorizationOutcome.AUTHORIZED or response.credential is None:
+            raise PermissionError(
+                f"AgentVault denied payment: {response.authorization.reason or 'policy denied'}"
+            )
+        if (
+            response.authorization.outcome is not AuthorizationOutcome.AUTHORIZED
+            or response.credential is None
+        ):
             raise RuntimeError("approval wait returned an invalid terminal result")
         credential = response.credential
         intent = response.intent
@@ -94,12 +133,17 @@ class PayerMiddleware:
             or not intent.wallet_id
             or not intent.policy_id
             or intent.direction.value != "outbound"
-            or (required.protocol_hint is not None and intent.protocol != required.protocol_hint)
+            or (
+                required.protocol_hint is not None
+                and intent.protocol != required.protocol_hint
+            )
             or intent.protocol != credential.protocol
             or intent.resource != original.url
             or intent.challenge_hash != credential.challenge_hash
         ):
-            raise RuntimeError("credential, outbound intent, and paid resource are not bound to the same payment")
+            raise RuntimeError(
+                "credential, outbound intent, and paid resource are not bound to the same payment"
+            )
         return AuthorizedPayment(intent, credential)
 
     def authorize_mcp(
@@ -114,7 +158,9 @@ class PayerMiddleware:
             message, request_id, require_result=False
         ):
             return None
-        selected = self._protocols.mcp_challenge(message, self.config.max_challenge_bytes)
+        selected = self._protocols.mcp_challenge(
+            message, self.config.max_challenge_bytes
+        )
         if selected is None:
             return None
         adapter, challenge = selected
@@ -187,8 +233,12 @@ class PayerMiddleware:
     def mcp_root_request_metadata_keys(self) -> tuple[str, ...]:
         return self._protocols.mcp_root_request_metadata_keys()
 
-    def report(self, operation: PayerRequestContext, payment: AuthorizedPayment,
-               response: PayerHttpResponse) -> None:
+    def report(
+        self,
+        operation: PayerRequestContext,
+        payment: AuthorizedPayment,
+        response: PayerHttpResponse,
+    ) -> None:
         if payment.intent.protocol != payment.credential.protocol:
             raise RuntimeError("outbound payment protocol binding is invalid")
         adapter = self._protocols.get(payment.credential.protocol)
@@ -199,23 +249,31 @@ class PayerMiddleware:
             )
         if evidence is not None:
             self._report_outbound_response(
-                operation.operation_context(self.config.scenario_id), payment.intent.id,
-                adapter.name, evidence.header_name, evidence.header_value)
+                operation.operation_context(self.config.scenario_id),
+                payment.intent.id,
+                adapter.name,
+                evidence.header_name,
+                evidence.header_value,
+            )
         elif 200 <= response.status < 300:
             raise RuntimeError(
-                f"successful {adapter.name} response has no settlement evidence; payment remains reserved")
+                f"successful {adapter.name} response has no settlement evidence; payment remains reserved"
+            )
 
     def report_mcp(
         self,
         operation: PayerRequestContext,
         payment: AuthorizedPayment,
         meta: object,
+        settled_expected: bool = True,
     ) -> None:
         if payment.intent.protocol != payment.credential.protocol:
             raise RuntimeError("outbound payment protocol binding is invalid")
         protocol_name, evidence = self._protocols.mcp_merchant_evidence(
             meta, self.config.max_challenge_bytes
         )
+        if evidence is None and not settled_expected:
+            return
         if evidence is None or protocol_name != payment.intent.protocol:
             raise RuntimeError(
                 f"successful {payment.intent.protocol} MCP response has no matching settlement evidence; "
@@ -245,7 +303,9 @@ class PayerMiddleware:
             response_view = view(response)
             try:
                 if report_response is None:
-                    await asyncio.to_thread(self.report, operation, payment, response_view)
+                    await asyncio.to_thread(
+                        self.report, operation, payment, response_view
+                    )
                 else:
                     await report_response(response)
             except BaseException:
@@ -258,11 +318,15 @@ class PayerMiddleware:
 
     @staticmethod
     def _delivery_event(
-        operation: PayerRequestContext, payment: AuthorizedPayment, attempt_no: int,
+        operation: PayerRequestContext,
+        payment: AuthorizedPayment,
+        attempt_no: int,
     ) -> None:
         _LOG.info(
             "agentvault.sdk.payer.retrying run.id=%s payment.intent.id=%s attempt.no=%s",
-            operation.run_id, payment.intent.id, attempt_no,
+            operation.run_id,
+            payment.intent.id,
+            attempt_no,
             extra={
                 "event_name": "agentvault.sdk.payer.retrying",
                 "run_id": operation.run_id,
@@ -272,7 +336,10 @@ class PayerMiddleware:
         )
 
     def credential_header(
-        self, payment: AuthorizedPayment, origin: str, existing: Mapping[str, str],
+        self,
+        payment: AuthorizedPayment,
+        origin: str,
+        existing: Mapping[str, str],
     ) -> tuple[str, str]:
         adapter = self._protocols.get(payment.credential.protocol)
         delivery = adapter.credential(payment.credential)
@@ -281,18 +348,24 @@ class PayerMiddleware:
         value = delivery.header_value
         if (
             bound.lower() != origin.lower()
-            or not _HEADER_NAME.fullmatch(name) or name.lower() in _RESERVED_HEADERS
-            or "\r" in value or "\n" in value
+            or not _HEADER_NAME.fullmatch(name)
+            or name.lower() in _RESERVED_HEADERS
+            or "\r" in value
+            or "\n" in value
             or any(header.lower() == name.lower() for header in existing)
         ):
             raise RuntimeError("unsafe or missing credential HTTP binding")
         return name, value
 
     def _authorize(self, request: AuthorizePaymentRequest) -> AuthorizePaymentResponse:
-        value = self._transport.request("POST", "/api/v1/payments/authorize", request.wire())
+        value = self._transport.request(
+            "POST", "/api/v1/payments/authorize", request.wire()
+        )
         return AuthorizePaymentResponse.from_wire(value)
 
-    def _authorize_until_terminal(self, request: AuthorizePaymentRequest) -> AuthorizePaymentResponse:
+    def _authorize_until_terminal(
+        self, request: AuthorizePaymentRequest
+    ) -> AuthorizePaymentResponse:
         deadline = time.monotonic() + self.config.approval_timeout
         expected_intent: str | None = None
         while True:
@@ -309,16 +382,23 @@ class PayerMiddleware:
                 return response
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("payment approval did not complete before the total timeout")
+                raise TimeoutError(
+                    "payment approval did not complete before the total timeout"
+                )
             time.sleep(min(self.config.approval_poll_interval, remaining))
 
     def _report_outbound_response(
-        self, context: OperationContext, intent_id: str, protocol: str,
-        header_name: str, header_value: str,
+        self,
+        context: OperationContext,
+        intent_id: str,
+        protocol: str,
+        header_name: str,
+        header_value: str,
     ) -> ReportOutboundResponseResponse:
         PayerMiddleware._required_query("intent_id", intent_id)
         request = ReportOutboundResponseRequest(
-            context, protocol=protocol,
+            context,
+            protocol=protocol,
             evidence=ProtocolEvidence(header_name, header_value),
         )
         path = f"/api/v1/payments/{urllib.parse.quote(intent_id, safe='')}/outbound-response"
@@ -330,7 +410,8 @@ class PayerMiddleware:
         PayerMiddleware._required_query("intent_id", intent_id)
         query = urllib.parse.urlencode({"scenario_id": scenario_id})
         value = self._transport.request(
-            "GET", f"/api/v1/payments/{urllib.parse.quote(intent_id, safe='')}?{query}")
+            "GET", f"/api/v1/payments/{urllib.parse.quote(intent_id, safe='')}?{query}"
+        )
         return PaymentIntent.from_wire(value)
 
     def get_receipt(self, scenario_id: str, intent_id: str) -> PaymentReceipt:
@@ -338,32 +419,44 @@ class PayerMiddleware:
         PayerMiddleware._required_query("intent_id", intent_id)
         query = urllib.parse.urlencode({"scenario_id": scenario_id})
         value = self._transport.request(
-            "GET", f"/api/v1/payments/{urllib.parse.quote(intent_id, safe='')}/receipt?{query}")
+            "GET",
+            f"/api/v1/payments/{urllib.parse.quote(intent_id, safe='')}/receipt?{query}",
+        )
         return PaymentReceipt.from_wire(value)
 
     def get_balance(self, query: BalanceQuery) -> PaymentBalance:
-        params = {"scenario_id": query.scenario_id, "wallet_id": query.wallet_id, **query.asset.wire()}
-        value = self._transport.request("GET", "/api/v1/payments/balance?" + urllib.parse.urlencode(params))
+        params = {
+            "scenario_id": query.scenario_id,
+            "wallet_id": query.wallet_id,
+            **query.asset.wire(),
+        }
+        value = self._transport.request(
+            "GET", "/api/v1/payments/balance?" + urllib.parse.urlencode(params)
+        )
         return PaymentBalance.from_wire(value)
-
 
     @staticmethod
     def _header(headers: Mapping[str, str], wanted: str) -> str:
-        return next((value for name, value in headers.items() if name.lower() == wanted), "")
-
+        return next(
+            (value for name, value in headers.items() if name.lower() == wanted), ""
+        )
 
     @staticmethod
     def _required_query(name: str, value: str) -> None:
         if not value.strip():
             raise ValueError(f"{name} cannot be blank")
 
-
     @staticmethod
     def _validate_request(request: PayerHttpRequest) -> None:
         parsed = urllib.parse.urlsplit(request.url)
         origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
         if (
-            request.follow_redirects or parsed.scheme not in {"http", "https"}
-            or not parsed.netloc or parsed.username or origin.lower() != request.origin.lower()
+            request.follow_redirects
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or origin.lower() != request.origin.lower()
         ):
-            raise ValueError("paid request must use a canonical HTTP(S) origin with redirects disabled")
+            raise ValueError(
+                "paid request must use a canonical HTTP(S) origin with redirects disabled"
+            )

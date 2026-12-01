@@ -15,7 +15,9 @@ class A2APayerMiddleware:
         if call is None:
             return None
         A2ACall.response(message, call.envelope["id"])
-        selected = self.core._protocols.a2a_challenge(message, self.core.config.max_challenge_bytes)
+        selected = self.core._protocols.a2a_challenge(
+            message, self.core.config.max_challenge_bytes
+        )
         if selected is None:
             return None
         adapter, challenge = selected
@@ -26,18 +28,28 @@ class A2APayerMiddleware:
             value.strip() for value in normalized.get("x-a2a-extensions", "").split(",")
         }:
             raise ValueError("A2A extension activation was not acknowledged")
-        wire_headers = {**challenge.headers, "payment-protocol": adapter.name,
-                        "content-type": challenge.content_type or "application/json"}
+        wire_headers = {
+            **challenge.headers,
+            "payment-protocol": adapter.name,
+            "content-type": challenge.content_type or "application/json",
+        }
         if "payment-expires-at" in normalized:
             wire_headers["payment-expires-at"] = normalized["payment-expires-at"]
-        return self.core.authorize(request, PayerHttpResponse(402, wire_headers, challenge.body), operation)
+        return self.core.authorize(
+            request, PayerHttpResponse(402, wire_headers, challenge.body), operation
+        )
 
     def credential(self, payment, call: A2ACall, challenge: dict, origin: str) -> bytes:
         adapter = self.core._protocols.get(payment.credential.protocol)
         delivery = adapter.credential(payment.credential)
-        if payment.intent.protocol != adapter.name or delivery.bound_origin.lower() != origin.lower():
+        if (
+            payment.intent.protocol != adapter.name
+            or delivery.bound_origin.lower() != origin.lower()
+        ):
             raise ValueError("A2A credential protocol/origin mismatch")
-        _, existing = self.core._protocols.a2a_credential(call.envelope, self.core.config.max_challenge_bytes)
+        _, existing = self.core._protocols.a2a_credential(
+            call.envelope, self.core.config.max_challenge_bytes
+        )
         if existing is not None:
             raise ValueError("A2A request already contains payment credentials")
         A2ACall.response(challenge, call.envelope["id"])
@@ -48,13 +60,38 @@ class A2APayerMiddleware:
 
     def report(self, operation, payment, call: A2ACall, message: dict, headers) -> None:
         A2ACall.response(message, call.envelope["id"])
-        if isinstance(message.get("result"), dict):
-            call.bind_task(A2ACall.task(message))
-        name, evidence = self.core._protocols.a2a_evidence(message, self.core.config.max_challenge_bytes)
+        task = (
+            A2ACall.task(message) if isinstance(message.get("result"), dict) else None
+        )
+        if task is not None:
+            call.bind_task(task)
+        name, evidence = self.core._protocols.a2a_evidence(
+            message, self.core.config.max_challenge_bytes
+        )
+        status = (
+            task.status.message.metadata or {} if task and task.status.message else {}
+        )
+        if evidence is None and (
+            "error" in message
+            or (task and task.status.state not in ("submitted", "working", "completed"))
+            or status.get("x402.payment.status") == "payment-failed"
+        ):
+            names = {name.lower() for name in headers}
+            if names.intersection(
+                self.core._protocols.merchant_evidence_header_names()
+            ):
+                raise ValueError("A2A failure conflicts with HTTP receipt")
+            return
         if evidence is None or name != payment.credential.protocol:
-            raise ValueError("A2A response has no matching payment receipt; reservation remains pending")
+            raise ValueError(
+                "A2A response has no matching payment receipt; reservation remains pending"
+            )
         normalized = {key.lower(): value for key, value in headers.items()}
         existing = normalized.get(evidence.header_name.lower())
         if existing is not None and existing != evidence.header_value:
             raise ValueError("A2A receipt conflicts with HTTP receipt")
-        self.core.report(operation, payment, PayerHttpResponse(200, {evidence.header_name: evidence.header_value}))
+        self.core.report(
+            operation,
+            payment,
+            PayerHttpResponse(200, {evidence.header_name: evidence.header_value}),
+        )

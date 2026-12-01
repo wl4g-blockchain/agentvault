@@ -143,6 +143,7 @@ impl PayerConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayeeConfig {
+    pub telemetry_enabled: bool,
     pub max_body_bytes: usize,
     pub protocols: Vec<String>,
 }
@@ -150,6 +151,7 @@ pub struct PayeeConfig {
 impl Default for PayeeConfig {
     fn default() -> Self {
         Self {
+            telemetry_enabled: true,
             max_body_bytes: 1024 * 1024,
             protocols: ProtocolDefaults::values(),
         }

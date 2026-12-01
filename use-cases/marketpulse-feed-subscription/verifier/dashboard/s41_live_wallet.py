@@ -306,7 +306,7 @@ class E2ES41LiveWalletVerifier:
         def gallery(self) -> None:
             (self.directory / "index.md").write_text(
                 "# Live AgentVault Web UI\n\n"
-                "Production Nginx image → live Vault API → PostgreSQL; no API fixtures.\n\n"
+                "Production Nginx image → live Vault API → PostgreSQL; no API setups.\n\n"
                 + "\n\n".join(f"![{name}]({name}.png)" for name in self.screenshots)
                 + "\n"
             )
@@ -326,7 +326,7 @@ class E2ES41LiveWalletVerifier:
         directory = context.report_root / "live-wallet"
         directory.mkdir(parents=True, exist_ok=True)
         private = hashlib.sha256(
-            ("browser-custody-fixture-" + context.run_id).encode()
+            ("browser-custody-setup-" + context.run_id).encode()
         ).hexdigest()
         wallet_id = "wallet-browser-live-" + context.run_id
         statuses = []

@@ -115,24 +115,24 @@ class MCPHelper:
         return await self._call(YESTERDAY_TOOL, run_id, False)
 
     async def realtime_news(
-        self, run_id: str, fail_after_settlement: bool = False
+        self, run_id: str, fail_after_verification: bool = False
     ) -> ToolResult:
-        return await self._call(REALTIME_TOOL, run_id, fail_after_settlement)
+        return await self._call(REALTIME_TOOL, run_id, fail_after_verification)
 
     async def _call(
-        self, tool: str, run_id: str, fail_after_settlement: bool
+        self, tool: str, run_id: str, fail_after_verification: bool
     ) -> ToolResult:
         if (
             tool == REALTIME_TOOL
             and os.environ.get("MARKETPULSE_MESSAGE_PROTOCOL", "mcp") == "a2a"
         ):
-            return await self._a2a(run_id, fail_after_settlement)
+            return await self._a2a(run_id, fail_after_verification)
         if tool not in self.tools:
             raise RuntimeError(f"MarketPulse MCP tool {tool!r} is not registered")
         metadata = {
             "run_id": run_id,
             "paid": tool == REALTIME_TOOL,
-            "fail_after_settlement": fail_after_settlement,
+            "fail_after_verification": fail_after_verification,
         }
         result = await self._session.call_tool(tool, {}, meta={"agentvault": metadata})
         if result.isError:
@@ -147,14 +147,14 @@ class MCPHelper:
             raise RuntimeError("paid MCP result omitted AgentVault payment metadata")
         return ToolResult(body, intent_id)
 
-    async def _a2a(self, run_id: str, fail_after_settlement: bool) -> ToolResult:
+    async def _a2a(self, run_id: str, fail_after_verification: bool) -> ToolResult:
         url = os.environ.get(
             "MARKETPULSE_A2A_URL",
             _required("MARKETPULSE_URL").removesuffix("/mcp") + "/a2a",
         )
         headers = {"content-type": "application/json"}
-        if fail_after_settlement:
-            headers["x-e2e-fail-after-settlement"] = "once"
+        if fail_after_verification:
+            headers["x-e2e-fail-after-verification"] = "once"
         response = await self._payer_transport._payer.post(
             url,
             operation=PayerRequestContext(run_id),
@@ -215,8 +215,8 @@ class _PayerMCPTransport(httpx.AsyncBaseTransport):
         operation = None
         if metadata is not None:
             headers["x-run-id"] = metadata["run_id"]
-            if metadata["fail_after_settlement"]:
-                headers["x-e2e-fail-after-settlement"] = "once"
+            if metadata["fail_after_verification"]:
+                headers["x-e2e-fail-after-verification"] = "once"
             operation = PayerRequestContext(metadata["run_id"])
         response = await self._payer.request(
             request.method,
@@ -249,7 +249,7 @@ def _payment_metadata(body: bytes) -> dict[str, Any] | None:
         if not isinstance(metadata.get("run_id"), str):
             return None
         if not isinstance(metadata.get("paid"), bool) or not isinstance(
-            metadata.get("fail_after_settlement"), bool
+            metadata.get("fail_after_verification"), bool
         ):
             return None
         return metadata

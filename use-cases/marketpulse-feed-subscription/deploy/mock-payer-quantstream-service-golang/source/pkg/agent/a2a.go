@@ -25,7 +25,7 @@ func (helper *MCPHelper) callA2A(ctx context.Context, runID string, injectFailur
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Run-Id", runID)
 	if injectFailure {
-		request.Header.Set("X-E2e-Fail-After-Settlement", "once")
+		request.Header.Set("X-E2e-Fail-After-Verification", "once")
 	}
 	response, err := helper.httpClient.Do(request)
 	if err != nil {

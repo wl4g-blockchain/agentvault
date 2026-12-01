@@ -8,6 +8,7 @@ export interface PayerConfig {
 }
 
 export interface PayeeConfig {
+  telemetryEnabled?: boolean;
   maxBodyBytes?: number;
   protocols?: readonly string[];
 }

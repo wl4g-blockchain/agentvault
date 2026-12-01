@@ -104,8 +104,8 @@ impl PaymentReconciler {
     /// Runs one bounded reconciliation pass.
     ///
     /// Provider/RPC lookup failures are rescheduled and reflected in the
-    /// returned summary. Storage failures are returned because losing a lease,
-    /// state transition, or ledger commit must fail closed.
+    /// returned summary. A lost lease skips stale work without changing funds;
+    /// other storage and financial transition failures are returned.
     ///
     /// # Errors
     ///
@@ -135,7 +135,7 @@ impl PaymentReconciler {
                 payment.intent.id = %claim.intent.id,
                 payment.attempt_no = claim.attempt_no,
             );
-            async {
+            let result = async {
                 let now = self.clock.now()?;
                 self.storage
                     .renew_reconciliation_lease(
@@ -148,7 +148,14 @@ impl PaymentReconciler {
                     .await
             }
             .instrument(span)
-            .await?;
+            .await;
+            match result {
+                Err(Error::ReconciliationLeaseLost) => {
+                    run.skipped = run.skipped.saturating_add(1);
+                    tracing::debug!(intent_id = %claim.intent.id, "skipped reconciliation after lease loss");
+                }
+                result => result?,
+            }
         }
         Ok(run)
     }

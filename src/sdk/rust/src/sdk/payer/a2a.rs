@@ -102,6 +102,23 @@ impl<T: VaultTransport> PayerMiddleware<T> {
             .protocols
             .a2a_evidence(&message, self.config().max_challenge_bytes)?
         else {
+            if message.get("error").is_some()
+                || !matches!(
+                    message["result"]["status"]["state"].as_str(),
+                    Some("submitted" | "working" | "completed")
+                )
+                || message["result"]["status"]["message"]["metadata"]["x402.payment.status"] == "payment-failed"
+            {
+                if self
+                    .protocols
+                    .merchant_evidence_header_names()
+                    .iter()
+                    .any(|name| response.headers.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                {
+                    return Err(A2aCall::invalid("A2A failure conflicts with HTTP receipt"));
+                }
+                return Ok(());
+            }
             return Err(A2aCall::invalid("A2A receipt missing; payment remains pending"));
         };
         if name != payment.credential.protocol {

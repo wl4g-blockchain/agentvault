@@ -9,6 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     future::{ready, Future},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -31,10 +32,13 @@ impl A2aTaskStore for Tasks {
 #[derive(Clone)]
 struct Vault {
     protocol: String,
+    reject: bool,
     contract: Value,
     origin: Arc<Mutex<String>>,
     hashes: Arc<Mutex<Vec<String>>>,
     reports: Arc<AtomicUsize>,
+    settlement_failures: Arc<AtomicUsize>,
+    settlement_calls: Arc<AtomicUsize>,
 }
 impl Vault {
     fn intent(&self, inbound: bool, settled: bool) -> Value {
@@ -107,9 +111,23 @@ impl VaultTransport for Vault {
                 self.challenge()
             }
             "/api/v1/payee/verify" => {
-                json!({"valid":true,"verification_ref":"verified","intent":self.intent(true,false)})
+                json!({"valid":!self.reject,"verification_ref":"verified","intent":self.intent(true,false)})
             }
             "/api/v1/payee/settle" => {
+                self.settlement_calls.fetch_add(1, Ordering::Relaxed);
+                if self
+                    .settlement_failures
+                    .try_update(Ordering::SeqCst, Ordering::Relaxed, |value| value.checked_sub(1))
+                    .is_ok()
+                {
+                    return ready(Ok(TransportResponse {
+                        status: 503,
+                        headers: BTreeMap::new(),
+                        body: json!({"error":{"code":"SETTLEMENT_UNKNOWN","message":"settlement response lost"}})
+                            .to_string()
+                            .into_bytes(),
+                    }));
+                }
                 json!({"intent":self.intent(true,true),"receipt":{"intent_id":"in-1","scenario_id":"scenario","direction":"inbound","protocol":self.protocol,"asset":{"network":"eip155:42431","asset":"USDC","decimals":6},"recipient":"0x1111111111111111111111111111111111111111","payer":"0x3333333333333333333333333333333333333333","requested_amount":"1000","settled_amount":"1000","status":"settled","tx_hash":"0x1111","evidence_hash":"evidence-1","confirmed_at":2_000_000_000_u64}})
             }
             "/api/v1/payments/authorize" => self.authorized(),
@@ -140,13 +158,19 @@ async fn run_a2a_cases(message_level: bool) {
     let carrier: Value = serde_json::from_str(include_str!("../../../tests/payment_protocol_a2a.json")).unwrap();
     let protocols: Value = serde_json::from_str(include_str!("../../../tests/payment_protocol_mcp.json")).unwrap();
     for protocol in ["x402", "mpp"] {
-        for failed in [false, true] {
+        for (failed, rejected) in [(false, false), (true, false), (false, true)] {
+            if rejected && (!message_level || protocol != "x402") {
+                continue;
+            }
             let vault = Vault {
                 protocol: protocol.into(),
+                reject: rejected,
                 contract: protocols["protocols"][protocol].clone(),
                 origin: Arc::default(),
                 hashes: Arc::default(),
                 reports: Arc::default(),
+                settlement_failures: Arc::default(),
+                settlement_calls: Arc::default(),
             };
             let tasks = Arc::new(Tasks::default());
             let task: Task = serde_json::from_value(
@@ -156,16 +180,7 @@ async fn run_a2a_cases(message_level: bool) {
             tasks.save(&task).await.unwrap();
             let executions = Arc::new(AtomicUsize::new(0));
             let calls = executions.clone();
-            let route = AxumPayeeRoute {
-                method: Method::POST,
-                path: "/a2a".into(),
-                scenario_id: "scenario".into(),
-                price_id: "price".into(),
-                resource: "a2a://feed".into(),
-                origin: "https://merchant.test".into(),
-                protocol: protocol.into(),
-                mcp_tool: None,
-            };
+            let route = a2a_route(protocol);
             let layer = PayeeMiddleware::new(vault.clone(), PayeeConfig::default())
                 .unwrap()
                 .axum(vec![route]);
@@ -174,12 +189,33 @@ async fn run_a2a_cases(message_level: bool) {
             } else {
                 layer
             };
-            let app=Router::new().route("/a2a",post(move|headers:HeaderMap,body:Bytes|{let calls=calls.clone();async move{
-            calls.fetch_add(1,Ordering::Relaxed);assert_eq!(headers["authorization"],"Bearer application-token");
-            let call=A2aCall::parse(&body,65536).unwrap().unwrap();assert_eq!(call.params().unwrap().message.task_id.as_deref(),Some("task-1"));
-            assert_eq!(call.wire["params"]["message"]["metadata"],json!({"application.label":"keep"}));
-            Json(if failed{json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"business failed"}})}else{json!({"jsonrpc":"2.0","id":1,"result":{"kind":"task","id":"task-1","contextId":"context-1","status":{"state":"completed"}}})})
-        }})).layer(layer);
+            let handler_tasks = tasks.clone();
+            let app = Router::new()
+                .route(
+                    "/a2a",
+                    post(move |headers: HeaderMap, body: Bytes| {
+                        let calls = calls.clone();
+                        let tasks = handler_tasks.clone();
+                        async move {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            assert_eq!(headers["authorization"], "Bearer application-token");
+                            let call = A2aCall::parse(&body, 65536).unwrap().unwrap();
+                            assert_eq!(call.params().unwrap().message.task_id.as_deref(), Some("task-1"));
+                            assert_eq!(
+                                call.wire["params"]["message"]["metadata"],
+                                json!({"application.label":"keep"})
+                            );
+                            let mut task = tasks.get("task-1").await.unwrap().unwrap();
+                            task.status.state = a2a_types::TaskState::Completed;
+                            Json(if failed {
+                                json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"business failed"}})
+                            } else {
+                                json!({"jsonrpc":"2.0","id":1,"result":task})
+                            })
+                        }
+                    }),
+                )
+                .layer(layer);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             *vault.origin.lock().unwrap() = origin.clone();
@@ -203,20 +239,14 @@ async fn run_a2a_cases(message_level: bool) {
             let status = response.status();
             let body = response.text().await.unwrap();
             assert_eq!(status, 200, "{body}");
-            let value: Value = serde_json::from_str(&body).unwrap();
-            if failed && !message_level {
-                assert_eq!(value["error"]["code"], -32603);
-            } else {
-                assert_eq!(
-                    value["result"]["status"]["state"],
-                    if failed { "failed" } else { "completed" }
-                );
-            }
-            assert_eq!(executions.load(Ordering::Relaxed), 1);
-            assert_eq!(vault.reports.load(Ordering::Relaxed), 1);
-            let hashes = vault.hashes.lock().unwrap();
-            assert_eq!(hashes.len(), 2);
-            assert_eq!(hashes[0], hashes[1]);
+            assert_a2a_outcome(
+                &vault,
+                executions.load(Ordering::Relaxed),
+                &body,
+                message_level,
+                failed,
+                rejected,
+            );
             server.abort();
         }
     }
@@ -228,22 +258,16 @@ async fn new_task_challenge_and_paid_retry_keep_one_request_binding() {
     for protocol in ["x402", "mpp"] {
         let vault = Vault {
             protocol: protocol.into(),
+            reject: false,
             contract: fixture["protocols"][protocol].clone(),
             origin: Arc::default(),
             hashes: Arc::default(),
             reports: Arc::default(),
+            settlement_failures: Arc::default(),
+            settlement_calls: Arc::default(),
         };
         let tasks = Arc::new(Tasks::default());
-        let route = AxumPayeeRoute {
-            method: Method::POST,
-            path: "/a2a".into(),
-            scenario_id: "scenario".into(),
-            price_id: "price".into(),
-            resource: "a2a://feed".into(),
-            origin: "https://merchant.test".into(),
-            protocol: protocol.into(),
-            mcp_tool: None,
-        };
+        let route = a2a_route(protocol);
         let layer = PayeeMiddleware::new(vault.clone(), PayeeConfig::default())
             .unwrap()
             .axum(vec![route])
@@ -295,4 +319,194 @@ async fn new_task_challenge_and_paid_retry_keep_one_request_binding() {
         assert_eq!(vault.reports.load(Ordering::Relaxed), 1);
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn a2a_ordinary_task_queries_bypass_payment_context_and_vault() {
+    use tower::ServiceExt;
+    let vault = Vault {
+        protocol: "x402".into(),
+        reject: false,
+        contract: Value::Null,
+        origin: Arc::default(),
+        hashes: Arc::default(),
+        reports: Arc::default(),
+        settlement_failures: Arc::default(),
+        settlement_calls: Arc::default(),
+    };
+    let route = AxumPayeeRoute {
+        method: Method::POST,
+        path: "/a2a".into(),
+        scenario_id: "scenario".into(),
+        price_id: "price".into(),
+        resource: "feed".into(),
+        origin: "https://merchant.test".into(),
+        protocol: "x402".into(),
+        mcp_tool: None,
+    };
+    let core = PayeeMiddleware::new(vault.clone(), PayeeConfig::default()).unwrap();
+    let layer = core
+        .axum(vec![route])
+        .with_a2a_task_store("/a2a", Arc::new(Tasks::default()));
+    let app = Router::new()
+        .route(
+            "/a2a",
+            post(|| async { Json(json!({"jsonrpc":"2.0","id":7,"result":{}})) }),
+        )
+        .layer(layer);
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/a2a")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tasks/get","params":{"id":"task-1"}}"#,
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(vault.hashes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn async_acceptance_replays_after_settlement_response_loss() {
+    let carrier: Value = serde_json::from_str(include_str!("../../../tests/payment_protocol_a2a.json")).unwrap();
+    let contracts: Value = serde_json::from_str(include_str!("../../../tests/payment_protocol_mcp.json")).unwrap();
+    for state in [a2a_types::TaskState::Submitted, a2a_types::TaskState::Working] {
+        let vault = Vault {
+            protocol: "x402".into(),
+            reject: false,
+            contract: contracts["protocols"]["x402"].clone(),
+            origin: Arc::default(),
+            hashes: Arc::default(),
+            reports: Arc::default(),
+            settlement_failures: Arc::new(AtomicUsize::new(1)),
+            settlement_calls: Arc::default(),
+        };
+        let tasks = Arc::new(Tasks::default());
+        tasks
+            .save(
+                &serde_json::from_value(
+                    json!({"kind":"task","id":"task-1","contextId":"context-1","status":{"state":"submitted"}}),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let core = PayeeMiddleware::new(vault.clone(), PayeeConfig::default()).unwrap();
+        let layer = core
+            .axum(vec![a2a_route("x402")])
+            .with_a2a_task_store("/a2a", tasks.clone());
+        let enqueued = Arc::new(AtomicUsize::new(0));
+        let handler_tasks = tasks.clone();
+        let handler_count = enqueued.clone();
+        let settlements = vault.settlement_calls.clone();
+        let state_for_handler = state.clone();
+        let app = Router::new()
+            .route(
+                "/a2a",
+                post(
+                    move |axum::Extension(verification): axum::Extension<PaymentVerification>,
+                          Json(call): Json<Value>| {
+                        let tasks = handler_tasks.clone();
+                        let count = handler_count.clone();
+                        let settlements = settlements.clone();
+                        let state = state_for_handler.clone();
+                        async move {
+                            assert!(verification.valid);
+                            assert_eq!(settlements.load(Ordering::Relaxed), 0);
+                            count.fetch_add(1, Ordering::Relaxed);
+                            let mut task = tasks.get("task-1").await.unwrap().unwrap();
+                            task.status.state = state;
+                            tasks.save(&task).await.unwrap();
+                            Json(json!({"jsonrpc":"2.0","id":call["id"],"result":task}))
+                        }
+                    },
+                ),
+            )
+            .layer(layer);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a2a", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let send = |body: Value| {
+            client
+                .post(&url)
+                .header("x-run-id", "run-1")
+                .header("x-a2a-extensions", carrier["x402_extension"].as_str().unwrap())
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+        };
+        assert_eq!(send(carrier["request"].clone()).await.unwrap().status(), 200);
+        let lost = send(carrier["protocols"]["x402"]["credential_request"].clone())
+            .await
+            .unwrap();
+        assert_eq!(lost.status(), 503);
+        assert_eq!(
+            tasks.get("task-1").await.unwrap().unwrap().metadata.unwrap()["agentvault.payment.execution_accepted"],
+            true
+        );
+        for _ in 0..2 {
+            send(carrier["request"].clone()).await.unwrap();
+            let response = send(carrier["protocols"]["x402"]["credential_request"].clone())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["result"]["status"]["state"], serde_json::to_value(&state).unwrap());
+        }
+        assert_eq!(enqueued.load(Ordering::Relaxed), 1);
+        assert_eq!(vault.settlement_calls.load(Ordering::Relaxed), 3);
+        let hashes = vault.hashes.lock().unwrap();
+        assert!(hashes.iter().all(|hash| hash == &hashes[0]));
+        server.abort();
+    }
+}
+
+fn a2a_route(protocol: &str) -> AxumPayeeRoute {
+    AxumPayeeRoute {
+        method: Method::POST,
+        path: "/a2a".into(),
+        scenario_id: "scenario".into(),
+        price_id: "price".into(),
+        resource: "a2a://feed".into(),
+        origin: "https://merchant.test".into(),
+        protocol: protocol.into(),
+        mcp_tool: None,
+    }
+}
+
+fn assert_a2a_outcome(vault: &Vault, executions: usize, body: &str, message_level: bool, failed: bool, rejected: bool) {
+    let value: Value = serde_json::from_str(body).unwrap();
+    if failed {
+        assert_eq!(value["error"]["code"], -32603);
+    } else {
+        assert_eq!(
+            value["result"]["status"]["state"],
+            if rejected {
+                "input-required"
+            } else if failed {
+                "failed"
+            } else {
+                "completed"
+            }
+        );
+    }
+    assert_eq!(executions, usize::from(!rejected));
+    if rejected {
+        assert_eq!(
+            value["result"]["status"]["message"]["metadata"]["x402.payment.status"],
+            "payment-failed"
+        );
+    }
+    assert_eq!(
+        vault.reports.load(Ordering::Relaxed),
+        usize::from(!(rejected || (failed && message_level)))
+    );
+    let hashes = vault.hashes.lock().unwrap();
+    assert_eq!(hashes.len(), 2);
+    assert_eq!(hashes[0], hashes[1]);
 }

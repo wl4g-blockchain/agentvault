@@ -17,10 +17,10 @@ Read the figure from top to bottom:
 | 1–3 | Shared protected administration/access path. Every SDK call to AgentVault repeats the same access checks. |
 | 4–6 | Request a resource and obtain its authoritative payment Challenge. |
 | 7–10 | Authorize the original Challenge, reserve budget, check live funds, and return a signed Credential. |
-| 11–17 | Retry the resource request, confirm inbound settlement, commit its Ledger, and deliver the resource. |
+| 11–17 | Retry with Credential, verify, execute or durably accept the Task, then settle, commit the Ledger and release the response. |
 | 18–20 | Report the payment response, independently verify the transfer, and commit outbound accounting. |
 
-Budget reservation precedes signing. Inbound confirmation precedes business delivery. Outbound accounting requires independent evidence rather than a merchant's success claim. The [numbered-call specification](AgentVault-Payment-Architecture-Whitepaper.md#numbered-calls) defines each step and its state effect.
+Payee order is verify → execute → settle: execution failure prevents settlement; durable asynchronous Task acceptance counts as execute. Budget reservation precedes signing. Inbound confirmation precedes successful response release. Outbound accounting requires independent evidence rather than a merchant's success claim. The [numbered-call specification](AgentVault-Payment-Architecture-Whitepaper.md#numbered-calls) defines each step and its state effect.
 
 ## Physical deployment
 

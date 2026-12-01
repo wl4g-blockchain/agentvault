@@ -38,10 +38,34 @@ class E2ES12ApprovalBoundaryVerifier:
             "decision": "approve",
             "approved_amount": "1000000",
         }
-        # Open HTTP mode still cannot manufacture an approval Principal.
-        Infra.request(
-            context, "POST", f"/approvals/{approval_id}/decision", body, (400, 403, 409)
+        snapshot_query = (
+            "SELECT a.status,a.approved_amount,i.status,i.reservation_status,i.reserved_amount,"
+            "(SELECT count(*) FROM pay_event e WHERE e.intent_id=i.id AND e.event_type='approval_consumed'),"
+            "(SELECT count(*) FROM pay_ledger) FROM pay_approval a JOIN pay_intent i ON i.id=a.intent_id "
+            f"WHERE a.id='{approval_id}'"
         )
+        before = runtime._sql(
+            context.payer_language, context.payee_language, snapshot_query
+        )
+        replay = Infra.request(
+            context, "POST", f"/approvals/{approval_id}/decision", body, (200,)
+        )
+        if (
+            replay.get("id") != approval_id
+            or replay.get("status") != "consumed"
+            or replay.get("run_id") != run_id
+        ):
+            raise RuntimeError(
+                "exact decision replay did not return the original consumed approval"
+            )
+        for mutation in ({"approved_amount": "1000001"}, {"decision": "reject"}):
+            Infra.request(
+                context,
+                "POST",
+                f"/approvals/{approval_id}/decision",
+                {**body, **mutation},
+                (400, 403, 409),
+            )
         Infra.request(
             context,
             "POST",
@@ -58,6 +82,13 @@ class E2ES12ApprovalBoundaryVerifier:
                 (400, 422),
             )
         if (
+            runtime._sql(context.payer_language, context.payee_language, snapshot_query)
+            != before
+        ):
+            raise RuntimeError(
+                "decision replay changed the grant, reservation, or ledger"
+            )
+        if (
             runtime._sql(
                 context.payer_language,
                 context.payee_language,
@@ -69,6 +100,7 @@ class E2ES12ApprovalBoundaryVerifier:
         return Infra.api_evidence(
             context,
             [
+                "exact decision replay preserves consumed approval and financial state",
                 "consumed approval cannot fund another payment",
                 "run binding",
                 "body cannot impersonate approver",

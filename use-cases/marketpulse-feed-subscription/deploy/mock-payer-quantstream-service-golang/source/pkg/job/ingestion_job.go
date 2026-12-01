@@ -16,11 +16,11 @@ import (
 )
 
 type IngestionJob struct {
-	mcp                 *agent.MCPHelper
-	database            string
-	yesterdayCron       string
-	realtimeCron        string
-	failAfterSettlement bool
+	mcp                   *agent.MCPHelper
+	database              string
+	yesterdayCron         string
+	realtimeCron          string
+	failAfterVerification bool
 }
 
 func NewFromEnv(ctx context.Context) (*IngestionJob, error) {
@@ -33,9 +33,9 @@ func NewFromEnv(ctx context.Context) (*IngestionJob, error) {
 		return nil, errors.New("QUANTSTREAM_DATABASE must be persistent")
 	}
 	return &IngestionJob{mcp: service, database: database,
-		yesterdayCron:       valueOr(os.Getenv("QUANTSTREAM_YESTERDAY_CRON"), "0 0 2 * * *"),
-		realtimeCron:        valueOr(os.Getenv("QUANTSTREAM_REALTIME_CRON"), "0 */1 * * * *"),
-		failAfterSettlement: os.Getenv("QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT") == "once"}, nil
+		yesterdayCron:         valueOr(os.Getenv("QUANTSTREAM_YESTERDAY_CRON"), "0 0 2 * * *"),
+		realtimeCron:          valueOr(os.Getenv("QUANTSTREAM_REALTIME_CRON"), "0 */1 * * * *"),
+		failAfterVerification: os.Getenv("QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION") == "once"}, nil
 }
 
 func (job *IngestionJob) Close() error { return job.mcp.Close() }
@@ -55,7 +55,7 @@ func (job *IngestionJob) RunOnce(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	paid, err := job.IngestRealtimeNews(ctx, runID, job.failAfterSettlement)
+	paid, err := job.IngestRealtimeNews(ctx, runID, job.failAfterVerification)
 	if err != nil {
 		return err
 	}

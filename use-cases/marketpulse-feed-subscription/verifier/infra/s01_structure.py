@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+
 import json
 import os
 import re
@@ -10,7 +12,7 @@ from util.images import E2EImagesDefinitions
 
 from verifier.context import (
     PAYER_IDENTITIES,
-    ConsoleResourceFixture,
+    ConsoleResourceSetup,
     VerificationContext,
 )
 
@@ -737,7 +739,7 @@ SDK_LOGICAL_CONTRACTS = {
             "Protect(",
             "ResolvePrice(",
             "GetReceipt(",
-            "OperationContext: settlementContext",
+            "OperationContext: settlement,",
             "intent.Asset != challenge.Asset",
             "payment.Intent.Status != model.PaymentStatusSettled",
             "payment.Receipt.Status != model.PaymentStatusSettled",
@@ -746,8 +748,9 @@ SDK_LOGICAL_CONTRACTS = {
             "type GinPayeeMiddleware",
             "Handler() gin.HandlerFunc",
             "NewMCPToolRoute",
-            "parseMCPCall",
-            "errors.Is(err, ErrInvalidPayment)",
+            "NewStdHttpMiddleware",
+            "standard.Handler(next).ServeHTTP",
+            "VerificationFromRequest",
         ),
         "payee/standard.go": (
             "type StdHttpMiddleware",
@@ -1034,7 +1037,8 @@ SDK_LOGICAL_CONTRACTS = {
             "protect(",
             "resolvePrice",
             "getReceipt",
-            "new SettlePaymentRequest(settlement, verification.intent().id()",
+            "operation.settlementContext(),",
+            "verification.intent().id(),",
             "!challenge.asset().equals(intent.asset())",
             "payment.intent().status() != Base.PaymentStatus.SETTLED",
             "payment.receipt().status() != Base.PaymentStatus.SETTLED",
@@ -1456,9 +1460,7 @@ class E2ES01StructureVerifier:
                         raise RuntimeError(
                             f"middleware must reuse production deployment: {base}"
                         )
-                    if not (
-                        Project.component_chart(component) / "Chart.yaml"
-                    ).is_file():
+                    if not Project.component_chart(component).is_file():
                         raise RuntimeError(
                             f"missing production middleware chart: {component}"
                         )
@@ -1501,9 +1503,7 @@ class E2ES01StructureVerifier:
                         "artifacts/contracts.sha256",
                     ):
                         if not (base / "source" / source).is_file():
-                            raise RuntimeError(
-                                f"incomplete EVM fixture source: {source}"
-                            )
+                            raise RuntimeError(f"incomplete EVM setup source: {source}")
                 if component.startswith("mock-"):
                     compose = yaml.safe_load((base / "docker-compose.yaml").read_text())
                     if not any(
@@ -1690,7 +1690,7 @@ class E2ES01StructureVerifier:
         @staticmethod
         def _verify_shared_sdk_test_contracts() -> None:
             adapters = Project.REPOSITORY_ROOT / "src" / "sdk"
-            legacy_roots = (adapters / "fixtures", adapters / "tests" / "fixtures")
+            legacy_roots = (adapters / "setups", adapters / "tests" / "setups")
             if any(root.exists() for root in legacy_roots):
                 raise RuntimeError(
                     "shared SDK test contracts must live directly under src/sdk/tests"
@@ -1989,12 +1989,43 @@ class E2ES01StructureVerifier:
                     if component in Project.PRODUCTION_MIDDLEWARE:
                         # Production charts use the release namespace; their E2E
                         # placement and names live exclusively in runner overrides.
-                        chart_root = Project.component_chart(component)
-                        template = (chart_root / "templates/resources.yaml").read_text()
-                        if "namespace: {{ .Release.Namespace }}" not in template:
+                        archive = Project.component_chart(component)
+                        chart = yaml.safe_load(
+                            Project.chart_text(archive, "Chart.yaml")
+                        )
+                        if (
+                            archive.parent != Project.AGENTVAULT_CHART / "charts"
+                            or archive.name != f'{chart["name"]}-{chart["version"]}.tgz'
+                        ):
                             errors.append(
-                                f"production {component} must honor its release namespace"
+                                f"{component} must use its locked upstream chart archive"
                             )
+                        rendered = subprocess.run(
+                            [
+                                "helm",
+                                "template",
+                                component,
+                                str(archive),
+                                "--namespace",
+                                namespace,
+                                "--set",
+                                "auth.existingSecret=structure-check",
+                            ],
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                        ).stdout
+                        for resource in yaml.safe_load_all(rendered):
+                            if (
+                                isinstance(resource, dict)
+                                and resource.get("metadata", {}).get(
+                                    "namespace", namespace
+                                )
+                                != namespace
+                            ):
+                                errors.append(
+                                    f"{component} rendered a resource outside {namespace}"
+                                )
                         continue
                     chart_root = Project.E2E_ROOT / "deploy" / component / "helm"
                     chart = (chart_root / "Chart.yaml").read_text(encoding="utf-8")
@@ -2314,7 +2345,7 @@ class E2ES01StructureVerifier:
         @staticmethod
         def _verify_wallet_pool_contract() -> None:
             """Require five isolated Payer identities with two local wallets each."""
-            manifest = ConsoleResourceFixture.load_agentvault_resources(
+            manifest = ConsoleResourceSetup.load_agentvault_resources(
                 Project.E2E_ROOT / "deploy/agentvault/config/init.import.yaml"
             )
             wallets = {item.get("id"): item for item in manifest.get("wallets", [])}

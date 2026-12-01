@@ -3,11 +3,11 @@
 | Document metadata | Value |
 |---|---|
 | Status | Architecture Reference |
-| Document version | 1.0 |
-| Updated | 2026-11-17 |
+| Document version | 1.1 |
+| Updated | 2026-11-30 |
 | Type | Architecture / Interface Specification |
 | Scope | Payment authorization, custody, settlement, accounting, and deployment boundaries |
-| Implementation baseline | Repository runtime at `246c241`; this publication changes documentation only |
+| Implementation baseline | Current working tree; SDK verify → execute → settle contract in `src/sdk/README.md` |
 | Companion | [中文](AgentVault-Payment-Architecture-Whitepaper_ZH.md) |
 
 Contents: [Abstract](#abstract) · [Motivation](#motivation) · [Specification](#specification) · [Rationale](#rationale) · [Backwards Compatibility](#backwards-compatibility) · [Reference Implementation](#reference-implementation) · [Security Considerations](#security-considerations) · [Test Cases](#test-cases) · [References](#references)
@@ -83,17 +83,17 @@ The logical view is a time-ordered walkthrough. Steps 1–3 show the shared prot
 | 9 | Payer checks live chain balance and gas. | These checks MUST succeed before signing; operational balance snapshots are insufficient. |
 | 10 | AgentVault returns the Intent-bound Credential. | The active key signs the constrained protocol plan. No private key is returned. A signature is not settlement. |
 | 11 | Payer SDK retries the same resource request with Credential. | The logical `run_id` and original request binding remain stable. |
-| 12 | Payee SDK requests verification and settlement of the paid request. | Verification and settlement are distinct supported API operations, grouped here as one logical phase. |
-| 13 | AgentVault Payee invokes the configured external Provider. | Protocol checks and idempotent Provider operations precede confirmed accounting. |
+| 12 | Payee SDK runs verify → execute → settle for the credential-bearing request. | 12a calls Verify; 12b executes the business operation or durably accepts its Task; only success permits 12c to call Settle. All reuse the same Run and existing APIs. |
+| 13 | AgentVault Payee invokes the configured external Provider. | 13a verification and 13b settlement are separate calls, with application execution or durable acceptance between them. Verification submits no transfer; settlement and evidence validation precede confirmed accounting. |
 | 14 | Provider returns trusted transfer evidence. | Chain, asset, decimals, amount, recipient, effect, and confirmations are validated. Uncertain evidence enters recovery, not success. |
 | 15 | Payee commits the INBOUND settlement and Ledger effect. | Intent, Event, Ledger, and Outbox changes share one SQL transaction. |
-| 16 | Payee returns a confirmed Receipt to the resource service. | The resource service may now admit the paid operation. |
+| 16 | Payee returns a confirmed Receipt to the resource service. | Middleware may now release the buffered successful response; execution or durable Task acceptance already occurred in 12b. |
 | 17 | Resource service delivers its result and payment response. | Application delivery is idempotent. Its failure after payment does not justify charging again. |
 | 18 | Payer SDK reports the protocol payment response. | The response is a verification input, not authority to create a Ledger entry. |
 | 19 | Payer independently confirms the transfer through configured receipt observation. | The original Intent's transfer binding is checked against trusted chain facts. |
 | 20 | Payer commits the OUTBOUND payment and Ledger effect. | The payer's own accounting closes only after confirmation. |
 
-An initial Challenge exchange and a Credential-bearing retry are different passes through the resource endpoint. Budget reservation occurs before signing; inbound confirmation occurs before delivery; outbound accounting occurs after independent confirmation. Replies are drawn explicitly where they define these protocol boundaries.
+An initial Challenge exchange and a Credential-bearing retry are different passes through the resource endpoint. Synchronous execution prepares the business result; an asynchronous A2A `submitted`/`working` Task counts as accepted once persisted in the host TaskStore, without waiting for the worker to finish. Execution failure prevents Settle. A lost settlement response remains financially unknown: retry the same Run, reuse the accepted Task or persisted business result, and retry idempotent settlement. The host must make effects and concurrent acceptance idempotent by `run_id`; telemetry never controls recovery. Budget reservation occurs before signing; inbound confirmation occurs before delivery; outbound accounting occurs after independent confirmation. Replies are drawn explicitly where they define these protocol boundaries.
 
 #### 3.2 Public interface groups
 
@@ -116,7 +116,7 @@ Strongly typed SDK DTOs and contract fixtures define the wire boundary. The numb
 
 Candidate selection is bounded. Eligible Policy–Wallet memberships are grouped as directly authorized, approval-required, or rejected. Within an eligible group, lower daily spent-plus-reserved use is preferred, with a stable request-hash tie-break. Matching Policies are alternative grants, not an implicit intersection. Membership, lifecycle, key version, snapshot, and both Scenario and shared-Wallet budgets MUST be rechecked under SQL locks. An existing Intent MUST NOT silently move to another Wallet on retry.
 
-Inbound and outbound limits are independent within the Policy budget unit. Shared-wallet hard limits aggregate exposure across Scenarios. An Approval MUST authorize only one Intent, retain the original Run, bind the request fingerprint and amount, expire, and be consumed once in the reservation transaction. The requester MUST NOT approve their own payment. Approval MUST NOT rewrite persistent Policy or bypass Wallet hard limits.
+Inbound and outbound limits are independent within the Policy budget unit. Shared-wallet hard limits aggregate exposure across Scenarios. An Approval MUST authorize only one Intent, retain the original Run, bind the request fingerprint and amount, expire, and be consumed once in the reservation transaction. The requester MUST NOT approve their own payment. Approval MUST NOT rewrite persistent Policy or bypass Wallet hard limits. An exact decision retry by the same authorized principal MAY return the original consumed approval; it MUST NOT issue or consume another grant. Changed Run, amount, decision, or approver bindings MUST be rejected.
 
 ### 5. Durable state, accounting, and recovery
 
@@ -131,7 +131,7 @@ Credential semantic fingerprints MUST be unique within each payment direction an
 
 SQL is the authority for these transitions. PostgreSQL uses ordered row locks, conditional updates, and transaction leases; SQLite uses `BEGIN IMMEDIATE` with a single AgentVault writer process. Ledger entries MUST be append-only; correction uses exact reversal. `(wallet_id, posting_key)` deduplicates a financial effect, while trusted `effect_ref` distinguishes principal, fees, refunds, and other effects of a transaction.
 
-External settlement cannot be rolled back by a failed local commit. The runtime MUST preserve recovery-critical evidence, repeat external operations idempotently where supported, and reconcile uncertain outcomes rather than manufacture success. Recovery MUST read exact `(intent_id, event_type, attempt_no)` evidence, not infer authority from a paginated event view. Each process uses a unique SQL lease owner.
+External settlement cannot be rolled back by a failed local commit. The runtime MUST preserve recovery-critical evidence, repeat external operations idempotently where supported, and reconcile uncertain outcomes rather than manufacture success. Recovery MUST read exact `(intent_id, event_type, attempt_no)` evidence, not infer authority from a paginated event view. Each process uses a unique SQL lease owner. A reconciler that loses its lease MUST skip that claim without changing funds or terminating the service; other storage and financial transition errors still fail closed.
 
 | SQL aggregates / supporting records | Purpose |
 |---|---|
@@ -169,7 +169,7 @@ The physical view describes service placement and its own numbered deployment co
 
 Gateway routes the UI and registered protected business/admin APIs. AuthGuard MAY be explicitly disabled for an isolated trusted network; this opens the HTTP identity boundary but MUST NOT disable payment-domain checks. Production TLS and private database/custody access remain operator responsibilities. Management health/metrics/diagnostics use the private management listener, not catalog/payment write APIs.
 
-Cache, Secret projection, and observability support the deployment but do not establish financial authority. Configured external infrastructure may replace bundled services through the documented deployment switches. These concerns remain in the deployment guides rather than separate payment-architecture components.
+Payee SDKs record a span, operation counter, duration and in-flight count for verify, execute and settle. Outcomes distinguish success, failure, rejection, skipped work and unknown settlement; metric labels remain low-cardinality and Run stays in spans/logs. Hosts configure exporters; SDKs open no management listener. Cache, Secret projection, and observability support the deployment but do not establish financial authority. Configured external infrastructure may replace bundled services through the documented deployment switches. These concerns remain in the deployment guides rather than separate payment-architecture components.
 
 <a id="rationale"></a>
 ## Rationale
@@ -183,7 +183,7 @@ Cache, Secret projection, and observability support the deployment but do not es
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility
 
-This whitepaper publication changes neither runtime APIs nor schema or deployment defaults. SDKs use the existing HTTP contracts and typed DTOs. Business gRPC/MQTT transports and caller-selected signing projections are not part of the current contract. AuthGuard's internal identity integration and telemetry transport are separate infrastructure concerns.
+This revision records the approved SDK verify → execute → settle workflow; AgentVault Verify/Settle HTTP APIs remain unchanged. Custom SDK `protect` integrations must supply an execution callback receiving `PaymentVerification`; verification alone is not settlement. Framework adapters buffer and validate responses, then release success after confirmed settlement. Business gRPC/MQTT transports and caller-selected signing projections are not part of the current contract. AuthGuard's internal identity integration and telemetry transport are separate infrastructure concerns.
 
 Existing `run_id`, request fingerprint, wallet/key identity, and directional accounting facts MUST retain their meaning through retries and upgrades. Operators follow versioned schema migration and deployment procedures rather than modifying historical Ledger or encrypted key material directly.
 
@@ -223,7 +223,9 @@ The runtime baseline implements the boundaries described above. Outbox rows and 
 | Approval pause/resume or unauthorized/self approval | Only a permitted independent one-use decision resumes the original Intent. |
 | Retired key, insufficient live balance/gas, or forged signing input | Fail closed before signature; no silent Wallet switch. |
 | Provider timeout / uncertain transfer / local commit failure | Persisted evidence and leases converge without duplicate accounting. |
-| Inbound payment followed by failed business delivery | Confirmed payment remains valid; delivery retries without a second charge. |
+| Business execution fails after verification | Settle is not called and no successful receipt is invented. |
+| Settlement response is lost after A2A acceptance | Reuse the TaskStore checkpoint and Run without duplicate enqueue; retry settlement idempotently. |
+| Response delivery fails after inbound payment | Confirmed payment remains valid; response retry does not execute or charge again. |
 | Outbound merchant response without matching chain evidence | No confirmed outbound Ledger entry is created. |
 | Real SDK and browser journeys | SQL, chain effects, selected wallets, receipts, and rendered UI agree. |
 

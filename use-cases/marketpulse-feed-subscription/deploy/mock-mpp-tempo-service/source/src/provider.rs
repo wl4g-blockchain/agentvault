@@ -2,7 +2,8 @@
 
 use std::{collections::BTreeMap, env, sync::Arc, time::Duration};
 
-use agentvault::model::{Amount, AssetIdentity, SettlementProviderResult};
+use agentvault::model::{Amount, AssetIdentity};
+use agentvault::storage::reconciliation::SettlementProviderResult;
 use alloy::{network::ReceiptResponse as _, providers::Provider as _};
 use alloy_primitives::{Address, Bytes, B256};
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};

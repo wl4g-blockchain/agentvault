@@ -20,6 +20,40 @@ const MCP_PAYMENT_KEY: &str = "x402/payment";
 const MCP_PAYMENT_RESPONSE_KEY: &str = "x402/payment-response";
 
 impl X402Adapter {
+    fn a2a_receipt_history(meta: &Value) -> Result<Vec<Value>> {
+        let Some(values) = meta.get("x402.payment.receipts") else {
+            return Ok(vec![]);
+        };
+        let values = values
+            .as_array()
+            .ok_or_else(|| A2aCall::invalid("invalid A2A receipt history"))?;
+        let mut receipts = vec![];
+        for value in values {
+            let success = value["success"]
+                .as_bool()
+                .ok_or_else(|| A2aCall::invalid("invalid A2A receipt"))?;
+            let mut parsed = value.clone();
+            // The pinned upstream failure model uses snake_case internally.
+            if !success {
+                parsed["error_reason"] = value["errorReason"].clone();
+            }
+            serde_json::from_value::<x402_types::proto::v2::SettleResponse>(parsed)
+                .map_err(|e| A2aCall::invalid(&format!("invalid A2A receipt: {e}")))?;
+            let keys = if success {
+                vec!["network", "transaction", "payer"]
+            } else {
+                vec!["network", "errorReason"]
+            };
+            if keys.iter().any(|key| value[*key].as_str().is_none_or(str::is_empty)) {
+                return Err(A2aCall::invalid("incomplete A2A receipt"));
+            }
+            if !success || !receipts.contains(value) {
+                receipts.push(value.clone());
+            }
+        }
+        Ok(receipts)
+    }
+
     fn declared_payment_required(value: &Value) -> Result<Option<Value>> {
         let Some(object) = value.as_object() else {
             return Ok(None);
@@ -280,53 +314,112 @@ impl PaymentProtocol for X402Adapter {
         task: &a2a_types::Task,
         rejected: bool,
     ) -> Result<ProtocolMcpPaymentRequired> {
-        let ProtocolMcpPaymentRequired::Result(required) = self.mcp_payment_required(challenge)? else {
-            return Err(A2aCall::invalid("invalid x402 challenge"));
-        };
         let mut result = serde_json::to_value(task).map_err(|e| A2aCall::invalid(&e.to_string()))?;
-        result["status"] = serde_json::json!({"state":"input-required","message":{"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":task.id,"contextId":task.context_id,"parts":[{"kind":"text","text":"Payment required"}],"metadata":{"x402.payment.status":"payment-required","x402.payment.required":required["structuredContent"]}}});
+        let mut history = Self::a2a_receipt_history(&result["status"]["message"]["metadata"])?;
+        let mut meta = json!({"x402.payment.status": if rejected { "payment-failed" } else { "payment-required" }});
         if rejected {
-            result["status"]["message"]["metadata"]["x402.payment.error"] = serde_json::json!("PAYMENT_INVALID");
+            meta["x402.payment.error"] = json!("PAYMENT_INVALID");
+            history.push(json!({"success":false,"network":challenge.asset.network,"transaction":"","errorReason":"Payment verification failed"}));
+        } else {
+            let ProtocolMcpPaymentRequired::Result(required) = self.mcp_payment_required(challenge)? else {
+                return Err(A2aCall::invalid("invalid x402 challenge"));
+            };
+            meta["x402.payment.required"] = required["structuredContent"].clone();
         }
+        meta["x402.payment.receipts"] = json!(history);
+        result["status"] = json!({"state":"input-required","message":{"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":task.id,"contextId":task.context_id,"parts":[{"kind":"text","text":if rejected { "Payment verification failed" } else { "Payment required" }}],"metadata":meta}});
         Ok(ProtocolMcpPaymentRequired::Result(result))
     }
     fn a2a_evidence(&self, message: &Value, limit: usize) -> Result<Option<MerchantEvidence>> {
         let meta = &message["result"]["status"]["message"]["metadata"];
-        let Some(receipts) = meta.get("x402.payment.receipts") else {
+        if meta.get("x402.payment.receipts").is_none() {
             return Ok(None);
-        };
-        if receipts.as_array().is_none_or(|items| items.len() != 1)
-            || meta["x402.payment.status"] != "payment-completed"
-        {
-            return Err(A2aCall::invalid("invalid A2A receipt metadata"));
         }
-        self.mcp_merchant_evidence(&serde_json::json!({"x402/payment-response":receipts[0]}), limit)
+        Self::bounded_json(message, limit, "A2A payment response")?;
+        A2aCall::task(message)?;
+        let receipts = Self::a2a_receipt_history(meta)?;
+        if meta["x402.payment.status"] != "payment-completed" {
+            return Ok(None);
+        }
+        let successes: Vec<_> = receipts.iter().filter(|value| value["success"] == true).collect();
+        if successes.len() != 1 {
+            return Err(A2aCall::invalid("A2A requires one unambiguous successful receipt"));
+        }
+        self.mcp_merchant_evidence(&json!({"x402/payment-response":successes[0]}), limit)
     }
+    fn a2a_verified(&self, task: &a2a_types::Task) -> Result<a2a_types::Task> {
+        let mut value = serde_json::to_value(task).map_err(|error| A2aCall::invalid(&error.to_string()))?;
+        let previous = &value["status"]["message"]["metadata"];
+        let receipts = Self::a2a_receipt_history(previous)?;
+        let mut meta = previous.as_object().cloned().unwrap_or_default();
+        meta.retain(|key, _| !key.starts_with("x402.payment."));
+        meta.insert("x402.payment.status".into(), json!("payment-verified"));
+        meta.insert("x402.payment.receipts".into(), json!(receipts));
+        value["status"] = json!({"state":"working","message":{"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":task.id,"contextId":task.context_id,"parts":[{"kind":"text","text":"Payment verified"}],"metadata":meta}});
+        serde_json::from_value(value).map_err(|error| A2aCall::invalid(&error.to_string()))
+    }
+
+    fn a2a_validate_response(&self, message: &Value, previous: Option<&a2a_types::Task>) -> Result<()> {
+        let task = A2aCall::task(message)?;
+        let value = serde_json::to_value(task).map_err(|error| A2aCall::invalid(&error.to_string()))?;
+        let prior = previous
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| A2aCall::invalid(&error.to_string()))?
+            .unwrap_or(Value::Null);
+        if let Some(meta) = value["status"]["message"]["metadata"].as_object() {
+            let trusted = &prior["status"]["message"]["metadata"];
+            for (key, value) in meta {
+                if key.starts_with("x402.payment.") && trusted.get(key) != Some(value) {
+                    return Err(A2aCall::invalid("handler changed payment metadata"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn a2a_inject_receipt(
         &self,
         message: &mut Value,
         challenge: &PaymentChallenge,
         payment: &SettledIncomingPayment,
+        previous: Option<&a2a_types::Task>,
     ) -> Result<()> {
         let task = A2aCall::task(message)?;
+        let previous = previous
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| A2aCall::invalid(&e.to_string()))?
+            .unwrap_or(Value::Null);
+        let trusted = &previous["status"]["message"]["metadata"];
         let status = &mut message["result"]["status"];
         if status["message"].is_null() {
-            status["message"] = serde_json::json!({"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":task.id,"contextId":task.context_id,"parts":[{"kind":"text","text":"Paid"}]});
+            status["message"] = json!({"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":task.id,"contextId":task.context_id,"parts":[{"kind":"text","text":"Payment completed"}]});
         }
         if status["message"]["metadata"].is_null() {
-            status["message"]["metadata"] = serde_json::json!({});
+            status["message"]["metadata"] = json!({});
         }
         let meta = status["message"]["metadata"]
             .as_object_mut()
             .ok_or_else(|| A2aCall::invalid("invalid Task metadata"))?;
-        if meta.keys().any(|key| key.starts_with("x402.payment.")) {
-            return Err(A2aCall::invalid("handler supplied payment evidence"));
+        let keys: Vec<_> = meta
+            .keys()
+            .filter(|key| key.starts_with("x402.payment."))
+            .cloned()
+            .collect();
+        for key in keys {
+            if trusted.get(&key) != meta.get(&key) {
+                return Err(A2aCall::invalid("handler changed payment metadata"));
+            }
+            meta.remove(&key);
         }
-        meta.insert("x402.payment.status".into(), serde_json::json!("payment-completed"));
-        meta.insert(
-            "x402.payment.receipts".into(),
-            serde_json::json!([self.mcp_receipt(challenge, payment)?.value]),
-        );
+        let mut receipts = Self::a2a_receipt_history(trusted)?;
+        let receipt = self.mcp_receipt(challenge, payment)?.value;
+        if !receipts.contains(&receipt) {
+            receipts.push(receipt);
+        }
+        meta.insert("x402.payment.status".into(), json!("payment-completed"));
+        meta.insert("x402.payment.receipts".into(), json!(receipts));
         Ok(())
     }
     fn name(&self) -> &'static str {

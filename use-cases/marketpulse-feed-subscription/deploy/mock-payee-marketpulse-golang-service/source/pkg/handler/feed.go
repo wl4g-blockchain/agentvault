@@ -99,20 +99,20 @@ func (handler *FeedHandler) callTool(context *gin.Context, body []byte, id any, 
 		return
 	}
 	if delivery.IntentID == "" {
-		payment, ok := payee.PaymentFromContext(context)
+		payment, ok := (payee.GinPayeeMiddleware{}).VerificationFromContext(context)
 		if !ok {
-			context.JSON(http.StatusPaymentRequired, rpcError(id, -32005, "settled payment is required"))
+			context.JSON(http.StatusPaymentRequired, rpcError(id, -32005, "verified payment is required"))
 			return
 		}
-		if err := handler.storage.RecordSettled(runID, hash, payment); err != nil {
+		if err := handler.storage.RecordVerified(runID, hash, payment); err != nil {
 			context.JSON(http.StatusConflict, rpcError(id, -32009, err.Error()))
 			return
 		}
 		delivery.IntentID = payment.Intent.ID
 	}
-	if handler.allowFailureInjection && context.GetHeader("X-E2e-Fail-After-Settlement") == "once" {
+	if handler.allowFailureInjection && context.GetHeader("X-E2e-Fail-After-Verification") == "once" {
 		if handler.storage.RecordFailure(runID, hash) == nil {
-			context.JSON(http.StatusServiceUnavailable, rpcError(id, -32004, "injected delivery failure after settlement"))
+			context.JSON(http.StatusServiceUnavailable, rpcError(id, -32004, "injected execution failure after verification"))
 			return
 		}
 	}
@@ -122,7 +122,7 @@ func (handler *FeedHandler) callTool(context *gin.Context, body []byte, id any, 
 		return
 	}
 	encoded, _ := json.Marshal(toolResult(id, news, true, delivery.IntentID))
-	if err := handler.storage.RecordDelivered(runID, hash, string(encoded)); err != nil {
+	if err := handler.storage.RecordPrepared(runID, hash, string(encoded)); err != nil {
 		context.JSON(http.StatusInternalServerError, rpcError(id, -32603, err.Error()))
 		return
 	}

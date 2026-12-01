@@ -112,45 +112,125 @@ func (adapter *X402Adapter) A2APaymentRequired(challenge *model.PaymentChallenge
 	if task == nil || task.ID == "" || task.ContextID == "" {
 		return MCPPaymentRequired{}, errors.New("A2A task binding is required")
 	}
-	required, err := adapter.challengePaymentRequired(challenge)
+	trusted := map[string]any{}
+	if task.Status.Message != nil {
+		trusted = task.Status.Message.Metadata
+	}
+	history, err := adapter.a2aReceiptHistory(trusted)
 	if err != nil {
 		return MCPPaymentRequired{}, err
 	}
-	copy := *task
-	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.TextPart{Text: "Payment required"})
-	message.Metadata = map[string]any{"x402.payment.status": "payment-required", "x402.payment.required": required}
+	meta := map[string]any{"x402.payment.status": "payment-required"}
+	text := "Payment required"
 	if rejected {
-		message.Metadata["x402.payment.error"] = "PAYMENT_INVALID"
+		meta["x402.payment.status"], meta["x402.payment.error"] = "payment-failed", "PAYMENT_INVALID"
+		text = "Payment verification failed"
+		history = append(history, map[string]any{"success": false, "network": challenge.Asset.Network, "transaction": "", "errorReason": text})
+	} else {
+		required, err := adapter.challengePaymentRequired(challenge)
+		if err != nil {
+			return MCPPaymentRequired{}, err
+		}
+		meta["x402.payment.required"] = required
 	}
+	meta["x402.payment.receipts"] = history
+	copy := *task
+	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.TextPart{Text: text})
+	message.Metadata = meta
 	copy.Status = a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message}
 	return MCPPaymentRequired{Result: &copy}, nil
 }
 
 func (adapter *X402Adapter) A2AMerchantEvidence(message map[string]any, limit int64) (*MerchantEvidence, error) {
 	result, _ := message["result"].(map[string]any)
-	if result == nil {
-		return nil, nil
-	}
 	status, _ := result["status"].(map[string]any)
 	statusMessage, _ := status["message"].(map[string]any)
 	meta, _ := statusMessage["metadata"].(map[string]any)
-	value, exists := meta["x402.payment.receipts"]
-	if !exists {
+	if _, exists := meta["x402.payment.receipts"]; !exists {
 		return nil, nil
+	}
+	body, err := json.Marshal(message)
+	if err != nil || int64(len(body)) > limit {
+		return nil, errors.New("A2A payment response exceeds limit")
 	}
 	if _, err := (a2aWire{}).task(result, limit); err != nil {
 		return nil, err
 	}
-	receipts, ok := value.([]any)
-	// One Vault operation pays once. Multiple receipts need an explicit host
-	// aggregation policy; never choose an arbitrary transaction from a list.
-	if !ok || len(receipts) != 1 || meta["x402.payment.status"] != "payment-completed" {
-		return nil, errors.New("A2A payment requires exactly one completed settlement receipt")
+	receipts, err := adapter.a2aReceiptHistory(meta)
+	if err != nil {
+		return nil, err
 	}
-	return adapter.MCPMerchantEvidence(map[string]any{x402mcp.MCP_PAYMENT_RESPONSE_META_KEY: receipts[0]}, limit)
+	if meta["x402.payment.status"] != "payment-completed" {
+		return nil, nil
+	}
+	successes := []any{}
+	for _, value := range receipts {
+		if value.(map[string]any)["success"] == true {
+			successes = append(successes, value)
+		}
+	}
+	if len(successes) != 1 {
+		return nil, errors.New("A2A requires one unambiguous successful receipt")
+	}
+	return adapter.MCPMerchantEvidence(map[string]any{x402mcp.MCP_PAYMENT_RESPONSE_META_KEY: successes[0]}, limit)
 }
 
-func (adapter *X402Adapter) A2AInjectReceipt(message map[string]any, _ *model.PaymentChallenge, payment *model.SettledIncomingPayment, limit int64) error {
+func (adapter *X402Adapter) A2AVerified(task *a2a.Task) (*a2a.Task, error) {
+	raw, err := json.Marshal(task)
+	if err != nil {
+		return nil, err
+	}
+	var result a2a.Task
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	meta := map[string]any{}
+	if result.Status.Message != nil && result.Status.Message.Metadata != nil {
+		meta = result.Status.Message.Metadata
+	}
+	receipts, err := adapter.a2aReceiptHistory(meta)
+	if err != nil {
+		return nil, err
+	}
+	for key := range meta {
+		if strings.HasPrefix(key, "x402.payment.") {
+			delete(meta, key)
+		}
+	}
+	meta["x402.payment.status"], meta["x402.payment.receipts"] = "payment-verified", receipts
+	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, &result, a2a.TextPart{Text: "Payment verified"})
+	message.Metadata = meta
+	result.Status = a2a.TaskStatus{State: a2a.TaskStateWorking, Message: message}
+	return &result, nil
+}
+
+func (adapter *X402Adapter) A2AValidateResponse(message map[string]any, previous *a2a.Task, limit int64) error {
+	result, _ := message["result"].(map[string]any)
+	task, err := (a2aWire{}).task(result, limit)
+	if err != nil {
+		return err
+	}
+	trusted := map[string]any{}
+	if previous != nil && previous.Status.Message != nil && previous.Status.Message.Metadata != nil {
+		trusted, err = adapter.object(previous.Status.Message.Metadata, "A2A trusted metadata")
+		if err != nil {
+			return err
+		}
+	}
+	if task.Status.Message != nil {
+		for key, value := range task.Status.Message.Metadata {
+			if strings.HasPrefix(key, "x402.payment.") {
+				old, exists := trusted[key]
+				if !exists || !reflect.DeepEqual(old, value) {
+					return errors.New("handler changed payment metadata")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (adapter *X402Adapter) A2AInjectReceipt(message map[string]any, _ *model.PaymentChallenge, payment *model.SettledIncomingPayment, limit int64, previous ...*a2a.Task) error {
 	result, _ := message["result"].(map[string]any)
 	task, err := (a2aWire{}).task(result, limit)
 	if err != nil {
@@ -159,18 +239,47 @@ func (adapter *X402Adapter) A2AInjectReceipt(message map[string]any, _ *model.Pa
 	if task.Status.Message == nil {
 		task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.TextPart{Text: "Payment completed"})
 	}
-	for key := range task.Status.Message.Metadata {
-		if strings.HasPrefix(key, "x402.payment.") {
-			return errors.New("A2A handler attempted to supply payment metadata")
+	trusted := map[string]any{}
+	if len(previous) > 0 && previous[0] != nil && previous[0].Status.Message != nil && previous[0].Status.Message.Metadata != nil {
+		trusted, err = adapter.object(previous[0].Status.Message.Metadata, "A2A trusted metadata")
+		if err != nil {
+			return err
 		}
+	}
+	meta := task.Status.Message.Metadata
+	if meta == nil {
+		meta = map[string]any{}
+		task.Status.Message.Metadata = meta
+	}
+	for key, value := range meta {
+		if strings.HasPrefix(key, "x402.payment.") {
+			old, exists := trusted[key]
+			if !exists || !reflect.DeepEqual(old, value) {
+				return errors.New("handler changed payment metadata")
+			}
+			delete(meta, key)
+		}
+	}
+	receipts, err := adapter.a2aReceiptHistory(trusted)
+	if err != nil {
+		return err
 	}
 	receipt, err := adapter.paymentSettlement(payment)
 	if err != nil {
 		return err
 	}
-	task.Status.Message.SetMeta("x402.payment.status", "payment-completed")
-	task.Status.Message.SetMeta("x402.payment.receipts", []any{receipt})
-	// Keep unknown A2A fields, artifacts and business metadata verbatim.
+	value, err := adapter.object(receipt, "A2A receipt")
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, old := range receipts {
+		found = found || reflect.DeepEqual(old, value)
+	}
+	if !found {
+		receipts = append(receipts, value)
+	}
+	meta["x402.payment.status"], meta["x402.payment.receipts"] = "payment-completed", receipts
 	encoded, err := json.Marshal(task.Status.Message)
 	if err != nil {
 		return err
@@ -179,9 +288,55 @@ func (adapter *X402Adapter) A2AInjectReceipt(message map[string]any, _ *model.Pa
 	if err := json.Unmarshal(encoded, &statusMessage); err != nil {
 		return err
 	}
-	status := result["status"].(map[string]any)
-	status["message"] = statusMessage
+	result["status"].(map[string]any)["message"] = statusMessage
 	return nil
+}
+
+func (adapter *X402Adapter) a2aReceiptHistory(meta map[string]any) ([]any, error) {
+	receipts := []any{}
+	if meta == nil {
+		return receipts, nil
+	}
+	normalized, err := adapter.object(meta, "A2A metadata")
+	if err != nil {
+		return nil, err
+	}
+	value, exists := normalized["x402.payment.receipts"]
+	if !exists {
+		return receipts, nil
+	}
+	values, ok := value.([]any)
+	if !ok {
+		return nil, errors.New("invalid A2A receipt history")
+	}
+	for _, value := range values {
+		receipt, ok := value.(map[string]any)
+		if !ok {
+			return nil, errors.New("invalid A2A receipt")
+		}
+		success, ok := receipt["success"].(bool)
+		network, _ := receipt["network"].(string)
+		if !ok || network == "" {
+			return nil, errors.New("invalid A2A receipt")
+		}
+		if success {
+			if _, err := adapter.settlement(receipt); err != nil {
+				return nil, err
+			}
+		} else {
+			if reason, ok := receipt["errorReason"].(string); !ok || reason == "" {
+				return nil, errors.New("failed A2A receipt omitted reason")
+			}
+		}
+		found := false
+		for _, old := range receipts {
+			found = found || reflect.DeepEqual(old, receipt)
+		}
+		if !success || !found {
+			receipts = append(receipts, receipt)
+		}
+	}
+	return receipts, nil
 }
 
 // These private projections decode only the opaque Payload field of the

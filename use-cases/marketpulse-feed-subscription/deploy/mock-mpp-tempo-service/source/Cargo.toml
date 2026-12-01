@@ -6,7 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
-agentvault = { path = "../../../../.." }
+agentvault = { package = "agentvault-cmd", path = "../../../../../src/cmd" }
 alloy = { version = "2.1.0", default-features = false }
 alloy-eips = "2.1.0"
 alloy-primitives = "1.4"

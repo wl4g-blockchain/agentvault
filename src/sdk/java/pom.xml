@@ -13,6 +13,8 @@
     <mpp.version>0.1.6</mpp.version>
   </properties>
   <dependencies>
+    <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-api</artifactId><version>1.37.0</version></dependency>
+    <dependency><groupId>io.opentelemetry</groupId><artifactId>opentelemetry-sdk-testing</artifactId><version>1.37.0</version><scope>test</scope></dependency>
     <dependency><groupId>io.github.a2asdk</groupId><artifactId>a2a-java-sdk-server-common</artifactId><version>0.3.3.Final</version></dependency>
     <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>${jackson.version}</version></dependency>
     <dependency><groupId>com.stripe</groupId><artifactId>mpp-java</artifactId><version>${mpp.version}</version></dependency>

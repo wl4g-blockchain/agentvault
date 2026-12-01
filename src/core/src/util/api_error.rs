@@ -67,7 +67,10 @@ impl From<Error> for ApiError {
                 code: "NOT_FOUND",
                 message: error.to_string(),
             },
-            Error::PaymentConflict(_) | Error::StorageConflict(_) | Error::InvalidTransition(_) => Self {
+            Error::PaymentConflict(_)
+            | Error::ReconciliationLeaseLost
+            | Error::StorageConflict(_)
+            | Error::InvalidTransition(_) => Self {
                 status: StatusCode::CONFLICT,
                 code: "PAYMENT_CONFLICT",
                 message: error.to_string(),
