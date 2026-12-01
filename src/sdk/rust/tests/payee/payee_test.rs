@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     future::{ready, Future},
     sync::{Arc, Mutex},
 };
@@ -105,7 +106,7 @@ impl VaultTransport for SequenceTransport {
         };
         ready(Ok(TransportResponse {
             status: 200,
-            headers: Default::default(),
+            headers: BTreeMap::new(),
             body: serde_json::to_vec(&body).unwrap(),
         }))
     }
@@ -131,10 +132,7 @@ impl opentelemetry::metrics::MeterProvider for OwnerMeter {
 #[tokio::test]
 async fn verify_execute_settle_export_spans_and_metrics_for_every_outcome() {
     use opentelemetry::global;
-    use opentelemetry_sdk::metrics::{
-        data::{AggregatedMetrics, MetricData},
-        SdkMeterProvider,
-    };
+    use opentelemetry_sdk::metrics::SdkMeterProvider;
     use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
     let document: serde_json::Value =
         serde_json::from_str(include_str!("../../../tests/payment_protocol_a2a.json")).unwrap();
@@ -204,73 +202,86 @@ async fn verify_execute_settle_export_spans_and_metrics_for_every_outcome() {
         assert_eq!(*order.lock().unwrap(), expected);
         meter.force_flush().unwrap();
         let finished = exporter.get_finished_metrics().unwrap();
-        let mut actual = std::collections::BTreeMap::new();
-        for resource in &finished {
-            for scope in resource.scope_metrics() {
-                for metric in scope.metrics() {
-                    if metric.name() == contract["metrics"]["operations"].as_str().unwrap() {
-                        let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
-                            panic!("operations must be a counter")
-                        };
-                        for point in sum.data_points() {
-                            let labels: std::collections::BTreeMap<_, _> = point
-                                .attributes()
-                                .map(|item| (item.key.as_str().to_owned(), item.value.to_string()))
-                                .collect();
-                            assert_eq!(labels.len(), 3);
-                            assert_eq!(point.value(), 1);
-                            actual.insert(labels["phase"].clone(), labels["outcome"].clone());
-                        }
-                    }
-                    if metric.name() == contract["metrics"]["active"].as_str().unwrap() {
-                        let AggregatedMetrics::I64(MetricData::Sum(sum)) = metric.data() else {
-                            panic!("active must be an up/down counter")
-                        };
-                        assert!(sum.data_points().all(|point| point.value() == 0));
-                    }
-                    if metric.name() == contract["metrics"]["duration"].as_str().unwrap() {
-                        let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
-                            panic!("duration must be a histogram")
-                        };
-                        assert!(histogram
-                            .data_points()
-                            .all(|point| point.count() == 1 && point.sum() >= 0.0));
-                    }
-                }
-            }
-        }
-        for (index, phase) in contract["stages"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(actual[phase.as_str().unwrap()], outcomes[index].as_str().unwrap());
-        }
-        let completed = spans.get_finished_spans().unwrap();
-        let completed: Vec<_> = completed
-            .iter()
-            .filter(|span| {
-                span.attributes
-                    .iter()
-                    .any(|item| item.key.as_str() == "run_id" && item.value.to_string() == "metrics-run")
-            })
-            .collect();
-        let phases: Vec<_> = completed
-            .iter()
-            .filter_map(|span| {
-                span.attributes
-                    .iter()
-                    .find(|item| item.key.as_str() == "phase")
-                    .map(|item| item.value.to_string())
-            })
-            .collect();
-        assert_eq!(phases, expected);
-        assert_eq!(
-            completed
-                .iter()
-                .map(|span| span.span_context.trace_id())
-                .collect::<std::collections::HashSet<_>>()
-                .len(),
-            1
-        );
-        assert!(!format!("{completed:?}").contains("sensitive execution detail"));
+        assert_stage_metrics(&finished, &contract, outcomes);
+        assert_stage_spans(&spans, &expected);
         meter.shutdown().unwrap();
         tracer.shutdown().unwrap();
     }
+}
+
+fn assert_stage_metrics(
+    finished: &[opentelemetry_sdk::metrics::data::ResourceMetrics],
+    contract: &serde_json::Value,
+    outcomes: &serde_json::Value,
+) {
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+    let mut actual = std::collections::BTreeMap::new();
+    for resource in finished {
+        for scope in resource.scope_metrics() {
+            for metric in scope.metrics() {
+                if metric.name() == contract["metrics"]["operations"].as_str().unwrap() {
+                    let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+                        panic!("operations must be a counter")
+                    };
+                    for point in sum.data_points() {
+                        let labels: std::collections::BTreeMap<_, _> = point
+                            .attributes()
+                            .map(|item| (item.key.as_str().to_owned(), item.value.to_string()))
+                            .collect();
+                        assert_eq!(labels.len(), 3);
+                        assert_eq!(point.value(), 1);
+                        actual.insert(labels["phase"].clone(), labels["outcome"].clone());
+                    }
+                }
+                if metric.name() == contract["metrics"]["active"].as_str().unwrap() {
+                    let AggregatedMetrics::I64(MetricData::Sum(sum)) = metric.data() else {
+                        panic!("active must be an up/down counter")
+                    };
+                    assert!(sum.data_points().all(|point| point.value() == 0));
+                }
+                if metric.name() == contract["metrics"]["duration"].as_str().unwrap() {
+                    let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+                        panic!("duration must be a histogram")
+                    };
+                    assert!(histogram
+                        .data_points()
+                        .all(|point| point.count() == 1 && point.sum() >= 0.0));
+                }
+            }
+        }
+    }
+    for (index, phase) in contract["stages"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(actual[phase.as_str().unwrap()], outcomes[index].as_str().unwrap());
+    }
+}
+
+fn assert_stage_spans(spans: &opentelemetry_sdk::trace::InMemorySpanExporter, expected: &[&str]) {
+    let completed = spans.get_finished_spans().unwrap();
+    let completed: Vec<_> = completed
+        .iter()
+        .filter(|span| {
+            span.attributes
+                .iter()
+                .any(|item| item.key.as_str() == "run_id" && item.value.to_string() == "metrics-run")
+        })
+        .collect();
+    let phases: Vec<_> = completed
+        .iter()
+        .filter_map(|span| {
+            span.attributes
+                .iter()
+                .find(|item| item.key.as_str() == "phase")
+                .map(|item| item.value.to_string())
+        })
+        .collect();
+    assert_eq!(phases, expected);
+    assert_eq!(
+        completed
+            .iter()
+            .map(|span| span.span_context.trace_id())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        1
+    );
+    assert!(!format!("{completed:?}").contains("sensitive execution detail"));
 }

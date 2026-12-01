@@ -9,6 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     future::{ready, Future},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -121,7 +122,7 @@ impl VaultTransport for Vault {
                 {
                     return ready(Ok(TransportResponse {
                         status: 503,
-                        headers: Default::default(),
+                        headers: BTreeMap::new(),
                         body: json!({"error":{"code":"SETTLEMENT_UNKNOWN","message":"settlement response lost"}})
                             .to_string()
                             .into_bytes(),
@@ -179,16 +180,7 @@ async fn run_a2a_cases(message_level: bool) {
             tasks.save(&task).await.unwrap();
             let executions = Arc::new(AtomicUsize::new(0));
             let calls = executions.clone();
-            let route = AxumPayeeRoute {
-                method: Method::POST,
-                path: "/a2a".into(),
-                scenario_id: "scenario".into(),
-                price_id: "price".into(),
-                resource: "a2a://feed".into(),
-                origin: "https://merchant.test".into(),
-                protocol: protocol.into(),
-                mcp_tool: None,
-            };
+            let route = a2a_route(protocol);
             let layer = PayeeMiddleware::new(vault.clone(), PayeeConfig::default())
                 .unwrap()
                 .axum(vec![route]);
@@ -247,35 +239,14 @@ async fn run_a2a_cases(message_level: bool) {
             let status = response.status();
             let body = response.text().await.unwrap();
             assert_eq!(status, 200, "{body}");
-            let value: Value = serde_json::from_str(&body).unwrap();
-            if failed {
-                assert_eq!(value["error"]["code"], -32603);
-            } else {
-                assert_eq!(
-                    value["result"]["status"]["state"],
-                    if rejected {
-                        "input-required"
-                    } else if failed {
-                        "failed"
-                    } else {
-                        "completed"
-                    }
-                );
-            }
-            assert_eq!(executions.load(Ordering::Relaxed), if rejected { 0 } else { 1 });
-            if rejected {
-                assert_eq!(
-                    value["result"]["status"]["message"]["metadata"]["x402.payment.status"],
-                    "payment-failed"
-                );
-            }
-            assert_eq!(
-                vault.reports.load(Ordering::Relaxed),
-                if rejected || (failed && message_level) { 0 } else { 1 }
+            assert_a2a_outcome(
+                &vault,
+                executions.load(Ordering::Relaxed),
+                &body,
+                message_level,
+                failed,
+                rejected,
             );
-            let hashes = vault.hashes.lock().unwrap();
-            assert_eq!(hashes.len(), 2);
-            assert_eq!(hashes[0], hashes[1]);
             server.abort();
         }
     }
@@ -296,16 +267,7 @@ async fn new_task_challenge_and_paid_retry_keep_one_request_binding() {
             settlement_calls: Arc::default(),
         };
         let tasks = Arc::new(Tasks::default());
-        let route = AxumPayeeRoute {
-            method: Method::POST,
-            path: "/a2a".into(),
-            scenario_id: "scenario".into(),
-            price_id: "price".into(),
-            resource: "a2a://feed".into(),
-            origin: "https://merchant.test".into(),
-            protocol: protocol.into(),
-            mcp_tool: None,
-        };
+        let route = a2a_route(protocol);
         let layer = PayeeMiddleware::new(vault.clone(), PayeeConfig::default())
             .unwrap()
             .axum(vec![route])
@@ -432,16 +394,7 @@ async fn async_acceptance_replays_after_settlement_response_loss() {
             .unwrap();
         let core = PayeeMiddleware::new(vault.clone(), PayeeConfig::default()).unwrap();
         let layer = core
-            .axum(vec![AxumPayeeRoute {
-                method: Method::POST,
-                path: "/a2a".into(),
-                scenario_id: "scenario".into(),
-                price_id: "price".into(),
-                resource: "a2a://feed".into(),
-                origin: "https://merchant.test".into(),
-                protocol: "x402".into(),
-                mcp_tool: None,
-            }])
+            .axum(vec![a2a_route("x402")])
             .with_a2a_task_store("/a2a", tasks.clone());
         let enqueued = Arc::new(AtomicUsize::new(0));
         let handler_tasks = tasks.clone();
@@ -511,4 +464,49 @@ async fn async_acceptance_replays_after_settlement_response_loss() {
         assert!(hashes.iter().all(|hash| hash == &hashes[0]));
         server.abort();
     }
+}
+
+fn a2a_route(protocol: &str) -> AxumPayeeRoute {
+    AxumPayeeRoute {
+        method: Method::POST,
+        path: "/a2a".into(),
+        scenario_id: "scenario".into(),
+        price_id: "price".into(),
+        resource: "a2a://feed".into(),
+        origin: "https://merchant.test".into(),
+        protocol: protocol.into(),
+        mcp_tool: None,
+    }
+}
+
+fn assert_a2a_outcome(vault: &Vault, executions: usize, body: &str, message_level: bool, failed: bool, rejected: bool) {
+    let value: Value = serde_json::from_str(body).unwrap();
+    if failed {
+        assert_eq!(value["error"]["code"], -32603);
+    } else {
+        assert_eq!(
+            value["result"]["status"]["state"],
+            if rejected {
+                "input-required"
+            } else if failed {
+                "failed"
+            } else {
+                "completed"
+            }
+        );
+    }
+    assert_eq!(executions, usize::from(!rejected));
+    if rejected {
+        assert_eq!(
+            value["result"]["status"]["message"]["metadata"]["x402.payment.status"],
+            "payment-failed"
+        );
+    }
+    assert_eq!(
+        vault.reports.load(Ordering::Relaxed),
+        usize::from(!(rejected || (failed && message_level)))
+    );
+    let hashes = vault.hashes.lock().unwrap();
+    assert_eq!(hashes.len(), 2);
+    assert_eq!(hashes[0], hashes[1]);
 }

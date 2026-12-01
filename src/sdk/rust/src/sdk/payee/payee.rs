@@ -354,35 +354,10 @@ impl<T: VaultTransport> PayeeMiddleware<T> {
             ));
         };
         let stage = PaymentStage::new("verify", operation, self.config.telemetry_enabled);
-        let result: std::result::Result<PaymentVerification, PayeeProtectionError> = async {
-            let value = self
-                .verify_payment(&VerifyPaymentRequest {
-                    context: OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?,
-                    challenge_hash: challenge.challenge_hash.clone(),
-                    request_hash: operation.request_hash.clone(),
-                    credential: PaymentCredential {
-                        protocol: operation.protocol.clone(),
-                        challenge_hash: challenge.challenge_hash.clone(),
-                        credential_hash: "untrusted".into(),
-                        payload,
-                        http: None,
-                    },
-                })
-                .await?;
-            if !value.valid {
-                return Err(PayeeProtectionError::Rejected {
-                    challenge: Box::new(challenge.clone()),
-                    message: "AgentVault rejected the presented payment".into(),
-                });
-            }
-            if value.verification_ref.as_deref().is_none_or(str::is_empty) {
-                return Err(Error::Decode("valid verification omitted verification_ref".into()).into());
-            }
-            validate_verification_binding(operation, &challenge, &value)?;
-            Ok(value)
-        }
-        .with_context(stage.context.clone())
-        .await;
+        let result = self
+            .verify_challenge(operation, &challenge, payload)
+            .with_context(stage.context.clone())
+            .await;
         stage.complete(match &result {
             Ok(_) => "success",
             Err(PayeeProtectionError::Rejected { .. }) => "rejected",
@@ -444,6 +419,39 @@ impl<T: VaultTransport> PayeeMiddleware<T> {
             },
             challenge,
         ))
+    }
+
+    async fn verify_challenge(
+        &self,
+        operation: &PayeeOperation,
+        challenge: &PaymentChallenge,
+        payload: Value,
+    ) -> std::result::Result<PaymentVerification, PayeeProtectionError> {
+        let value = self
+            .verify_payment(&VerifyPaymentRequest {
+                context: OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?,
+                challenge_hash: challenge.challenge_hash.clone(),
+                request_hash: operation.request_hash.clone(),
+                credential: PaymentCredential {
+                    protocol: operation.protocol.clone(),
+                    challenge_hash: challenge.challenge_hash.clone(),
+                    credential_hash: "untrusted".into(),
+                    payload,
+                    http: None,
+                },
+            })
+            .await?;
+        if !value.valid {
+            return Err(PayeeProtectionError::Rejected {
+                challenge: Box::new(challenge.clone()),
+                message: "AgentVault rejected the presented payment".into(),
+            });
+        }
+        if value.verification_ref.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::Decode("valid verification omitted verification_ref".into()).into());
+        }
+        validate_verification_binding(operation, challenge, &value)?;
+        Ok(value)
     }
 
     pub async fn resolve_price(&self, request: &ResolvePriceRequest) -> Result<PaymentPrice> {

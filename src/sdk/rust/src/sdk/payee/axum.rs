@@ -271,40 +271,67 @@ impl AxumRequest {
             .map_or_else(|| body.to_vec(), |call| call.canonical_body.clone());
         let outcome = core
             .protect_with_challenge(&operation, move |verification| async move {
-                let mut request = Request::from_parts(parts, Body::from(replay_body));
-                let mut call = call;
-                if let Some(a2a) = call.as_mut().and_then(|call| call.a2a.as_mut()) {
-                    if let Some(task) = core.a2a_executing(a2a, &verification).await? {
-                        let accepted = task.metadata.as_ref().is_some_and(|meta| {
-                            meta.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true))
-                        }) || task.status.state == a2a_types::TaskState::Completed;
-                        let message = json!({"jsonrpc":"2.0","id":a2a.call.wire["id"],"result":task});
-                        let mut response = Response::new(Body::from(message.to_string()));
-                        response
-                            .headers_mut()
-                            .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                        *capture = Some(response);
-                        return Ok(accepted);
-                    }
-                }
-                request.extensions_mut().insert(verification);
-                let response = match inner.call(request).await {
-                    Ok(value) => value,
-                    Err(never) => match never {},
-                };
-                let (parts, body) = response.into_parts();
-                let bytes = to_bytes(body, max_body_bytes)
-                    .await
-                    .map_err(|_| crate::A2aCall::invalid("paid response exceeds configured limit"))?;
-                let accepted = AxumProtocolResponse::accepted(core, call.as_deref_mut(), &parts, &bytes).await?;
-                *capture = Some(Response::from_parts(parts, Body::from(bytes)));
+                let request = Request::from_parts(parts, Body::from(replay_body));
+                let (response, accepted) =
+                    Self::execute_verified(inner, core, request, call, verification, max_body_bytes).await?;
+                *capture = Some(response);
                 Ok(accepted)
             })
             .with_context(parent)
             .await;
+        Self::protection_response(core, outcome, mcp_call.as_ref(), captured, max_body_bytes, &run_id).await
+    }
+
+    async fn execute_verified<S, T>(
+        inner: &mut S,
+        core: &PayeeMiddleware<T>,
+        mut request: Request<Body>,
+        mut call: Option<&mut McpCall>,
+        verification: crate::PaymentVerification,
+        max_body_bytes: usize,
+    ) -> crate::Result<(Response<Body>, bool)>
+    where
+        S: Service<Request<Body>, Response = Response<Body>, Error = Infallible>,
+        T: VaultTransport,
+    {
+        if let Some(a2a) = call.as_mut().and_then(|call| call.a2a.as_mut()) {
+            if let Some(task) = core.a2a_executing(a2a, &verification).await? {
+                let accepted =
+                    task.metadata.as_ref().is_some_and(|meta| {
+                        meta.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true))
+                    }) || task.status.state == a2a_types::TaskState::Completed;
+                let message = json!({"jsonrpc":"2.0","id":a2a.call.wire["id"],"result":task});
+                let mut response = Response::new(Body::from(message.to_string()));
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                return Ok((response, accepted));
+            }
+        }
+        request.extensions_mut().insert(verification);
+        let response = match inner.call(request).await {
+            Ok(value) => value,
+            Err(never) => match never {},
+        };
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, max_body_bytes)
+            .await
+            .map_err(|_| crate::A2aCall::invalid("paid response exceeds configured limit"))?;
+        let accepted = AxumProtocolResponse::accepted(core, call, &parts, &bytes).await?;
+        Ok((Response::from_parts(parts, Body::from(bytes)), accepted))
+    }
+
+    async fn protection_response<T: VaultTransport>(
+        core: &PayeeMiddleware<T>,
+        outcome: std::result::Result<(ProtectionOutcome, crate::PaymentChallenge), PayeeProtectionError>,
+        call: Option<&McpCall>,
+        captured: Option<Response<Body>>,
+        max_body_bytes: usize,
+        run_id: &str,
+    ) -> Result<Response<Body>, Infallible> {
         match outcome {
             Ok((ProtectionOutcome::PaymentRequired { challenge }, _)) => {
-                if let Some(call) = &mcp_call {
+                if let Some(call) = call {
                     if let Some(a2a) = &call.a2a {
                         Ok(AxumProtocolResponse::a2a_challenge(core, a2a, &challenge, false).await)
                     } else {
@@ -325,7 +352,7 @@ impl AxumRequest {
                         "missing business response",
                     ));
                 };
-                if let Some(call) = &mcp_call {
+                if let Some(call) = call {
                     response = if let Some(a2a) = &call.a2a {
                         AxumProtocolResponse::a2a_receipt(core, a2a, &challenge, &payment, response, max_body_bytes)
                             .await
@@ -360,7 +387,7 @@ impl AxumRequest {
                 Ok(response)
             }
             Err(PayeeProtectionError::Rejected { challenge, message }) => {
-                if let Some(call) = &mcp_call {
+                if let Some(call) = call {
                     if let Some(a2a) = &call.a2a {
                         return Ok(AxumProtocolResponse::a2a_challenge(core, a2a, challenge.as_ref(), true).await);
                     }

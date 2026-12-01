@@ -48,34 +48,13 @@ impl HttpVaultTransport {
             closed: Arc::new(AtomicBool::new(false)),
         })
     }
-}
-impl VaultTransport for HttpVaultTransport {
-    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
-        let parent = ProducerTraceContext::parent_context(&request.headers);
-        let parent_span = parent.span().span_context().clone();
-        let span = global::tracer("agentvault.sdk").build_with_context(
-            opentelemetry::trace::SpanBuilder::from_name("agentvault.sdk.transport.http").with_kind(SpanKind::Client),
-            &parent,
-        );
-        let context = parent.with_span(span);
-        let current = context.span().span_context().clone();
-        let parent_id = (parent_span.is_valid() && parent_span.span_id() != current.span_id())
-            .then(|| parent_span.span_id().to_string());
-        let mut request = request;
-        if parent_span.is_valid() {
-            request.headers.insert(
-                "traceparent".into(),
-                format!(
-                    "00-{}-{}-{:02x}",
-                    parent_span.trace_id(),
-                    parent_span.span_id(),
-                    parent_span.trace_flags().to_u8()
-                ),
-            );
-        }
-        let actual =
-            current.is_valid() && (current.span_id() != parent_span.span_id() || context.span().is_recording());
-        let result=async {
+
+    async fn send_request(
+        &self,
+        request: TransportRequest,
+        actual: bool,
+        parent_id: Option<String>,
+    ) -> Result<TransportResponse, TransportError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(TransportError::new("AgentVault HTTP transport is closed"));
         }
@@ -86,14 +65,32 @@ impl VaultTransport for HttpVaultTransport {
         {
             return Err(TransportError::new("invalid AgentVault HTTP request"));
         }
-        let active=Context::current();
-        let current=active.span().span_context().clone();
-        let trace=if actual {
-            let mut headers=request.headers.clone();
-            headers.insert("traceparent".into(),format!("00-{}-{}-{:02x}",current.trace_id(),current.span_id(),current.trace_flags().to_u8()));
-            let state=current.trace_state().header();if !state.is_empty(){headers.insert("tracestate".into(),state);}
-            ProducerTraceContext{trace_id:current.trace_id().to_string(),span_id:current.span_id().to_string(),parent_span_id:parent_id.clone(),headers}
-        } else {ProducerTraceContext::new(&request.headers)};
+        let active = Context::current();
+        let current = active.span().span_context().clone();
+        let trace = if actual {
+            let mut headers = request.headers.clone();
+            headers.insert(
+                "traceparent".into(),
+                format!(
+                    "00-{}-{}-{:02x}",
+                    current.trace_id(),
+                    current.span_id(),
+                    current.trace_flags().to_u8()
+                ),
+            );
+            let state = current.trace_state().header();
+            if !state.is_empty() {
+                headers.insert("tracestate".into(), state);
+            }
+            ProducerTraceContext {
+                trace_id: current.trace_id().to_string(),
+                span_id: current.span_id().to_string(),
+                parent_span_id: parent_id.clone(),
+                headers,
+            }
+        } else {
+            ProducerTraceContext::new(&request.headers)
+        };
         let method = match request.method {
             HttpMethod::Get => reqwest::Method::GET,
             HttpMethod::Post => reqwest::Method::POST,
@@ -144,8 +141,38 @@ impl VaultTransport for HttpVaultTransport {
             body.extend_from_slice(&chunk);
         }
         Ok(TransportResponse { status, headers, body })
-
-        }.with_context(context.clone()).await;
+    }
+}
+impl VaultTransport for HttpVaultTransport {
+    async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
+        let parent = ProducerTraceContext::parent_context(&request.headers);
+        let parent_span = parent.span().span_context().clone();
+        let span = global::tracer("agentvault.sdk").build_with_context(
+            opentelemetry::trace::SpanBuilder::from_name("agentvault.sdk.transport.http").with_kind(SpanKind::Client),
+            &parent,
+        );
+        let context = parent.with_span(span);
+        let current = context.span().span_context().clone();
+        let parent_id = (parent_span.is_valid() && parent_span.span_id() != current.span_id())
+            .then(|| parent_span.span_id().to_string());
+        let mut request = request;
+        if parent_span.is_valid() {
+            request.headers.insert(
+                "traceparent".into(),
+                format!(
+                    "00-{}-{}-{:02x}",
+                    parent_span.trace_id(),
+                    parent_span.span_id(),
+                    parent_span.trace_flags().to_u8()
+                ),
+            );
+        }
+        let actual =
+            current.is_valid() && (current.span_id() != parent_span.span_id() || context.span().is_recording());
+        let result = self
+            .send_request(request, actual, parent_id)
+            .with_context(context.clone())
+            .await;
         let status = if result.as_ref().is_ok_and(|value| value.status < 400) {
             Status::Ok
         } else {
