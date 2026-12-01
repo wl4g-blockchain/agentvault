@@ -100,8 +100,9 @@ func (config PayerConfig) Validate() error {
 }
 
 type PayeeConfig struct {
-	MaxBodyBytes int64
-	Protocols    []string
+	TelemetryEnabled *bool
+	MaxBodyBytes     int64
+	Protocols        []string
 }
 
 func (config *PayeeConfig) ApplyDefaults() {

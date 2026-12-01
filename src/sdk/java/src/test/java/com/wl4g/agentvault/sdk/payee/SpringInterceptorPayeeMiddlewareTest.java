@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
 import com.wl4g.agentvault.sdk.config.Config.PayeeConfig;
 import com.wl4g.agentvault.sdk.transport.VaultTransport;
 
@@ -306,6 +305,50 @@ final class SpringInterceptorPayeeMiddlewareTest {
         assertEquals(503, response.getStatus());
         assertEquals("retry delivery", message.path("error").path("message").asText());
         assertFalse(message.has("result"));
+    }
+
+    @Test
+    void rejectsInvalidExecutionBeforeSettlement() throws Exception {
+        var contract =
+                JSON.readTree(Files.readString(Path.of("..", "tests", "payment_protocol_mcp.json")))
+                        .path("protocols")
+                        .path("x402");
+        for (String kind : List.of("encoded", "root_evidence", "trailing_data")) {
+            var transport = new PayeeTransport("x402", contract, true);
+            var filter =
+                    new PayeeMiddleware(transport, PayeeConfig.defaults())
+                            .spring(
+                                    List.of(
+                                            SpringInterceptorPayeeMiddleware.Route.mcpTool(
+                                                    "/mcp",
+                                                    "marketpulse.realtime",
+                                                    "scenario",
+                                                    "price-1",
+                                                    "mcp://tool/marketpulse.realtime",
+                                                    "https://merchant.test")));
+            var call = mcpCall();
+            ((ObjectNode) call.path("params")).set("_meta", contract.path("credential_meta"));
+            var response = new MockHttpServletResponse();
+            filter.doFilter(
+                    request(call),
+                    response,
+                    (_request, _response) -> {
+                        var output = (jakarta.servlet.http.HttpServletResponse) _response;
+                        output.setContentType("application/json");
+                        var message = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1);
+                        message.putObject("result").putArray("content");
+                        if (kind.equals("encoded")) output.setHeader("Content-Encoding", "gzip");
+                        if (kind.equals("root_evidence"))
+                            message.putObject("_meta").putObject("x402/payment-response");
+                        String body =
+                                JSON.writeValueAsString(message)
+                                        + (kind.equals("trailing_data") ? " {}" : "");
+                        output.getOutputStream()
+                                .write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    });
+            assertEquals(502, response.getStatus(), kind);
+            assertFalse(transport.paths.contains("/api/v1/payee/settle"), kind);
+        }
     }
 
     private static ObjectNode mcpCall() {

@@ -1,3 +1,10 @@
+import {
+  trace,
+  SpanKind,
+  SpanStatusCode,
+  isSpanContextValid,
+  type Span,
+} from "@opentelemetry/api";
 import type { HttpConfig } from "../config/config.js";
 import {
   ApiError,
@@ -14,6 +21,46 @@ export class HttpVaultTransport implements OwnedVaultTransport {
     path: string,
     body?: unknown,
   ): Promise<T> {
+    const parent = trace.getActiveSpan()?.spanContext();
+    return trace
+      .getTracer("agentvault.sdk")
+      .startActiveSpan(
+        "agentvault.sdk.transport.http",
+        { kind: SpanKind.CLIENT },
+        async (span) => {
+          try {
+            const value = await this.sendRequest<T>(
+              method,
+              path,
+              body,
+              span,
+              parent?.spanId,
+            );
+            span.setStatus({ code: SpanStatusCode.OK });
+            return value;
+          } catch (error) {
+            span.setAttribute(
+              "error.type",
+              error instanceof Error ? error.name : "Error",
+            );
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: "Vault HTTP request failed",
+            });
+            throw error;
+          } finally {
+            span.end();
+          }
+        },
+      );
+  }
+  private async sendRequest<T>(
+    method: "GET" | "POST",
+    path: string,
+    body: unknown,
+    span: Span,
+    parentSpanId?: string,
+  ): Promise<T> {
     if (this.closed) throw new Error("AgentVault HTTP transport is closed");
     if (!path.startsWith("/api/v1/") || path.includes("\\"))
       throw new Error("invalid AgentVault HTTP request");
@@ -26,19 +73,28 @@ export class HttpVaultTransport implements OwnedVaultTransport {
     const controller = new AbortController();
     this.pending.add(controller);
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
-    const traceId = randomBytes(16).toString("hex"),
-      spanId = randomBytes(8).toString("hex");
+    const context = span.spanContext(),
+      valid =
+        isSpanContextValid(context) &&
+        (context.spanId !== parentSpanId || span.isRecording());
+    const traceId = isSpanContextValid(context)
+      ? context.traceId
+      : randomBytes(16).toString("hex");
+    const spanId = valid ? context.spanId : randomBytes(8).toString("hex");
+    const flags = valid
+      ? context.traceFlags.toString(16).padStart(2, "0")
+      : "01";
     console.info(
       JSON.stringify({
         event_name: "agentvault.sdk.transport.http.produced",
         trace_id: traceId,
         span_id: spanId,
-        parent_id: "",
+        parent_id: parentSpanId && parentSpanId !== spanId ? parentSpanId : "",
       }),
     );
     const headers: Record<string, string> = {
       accept: "application/json",
-      traceparent: `00-${traceId}-${spanId}-01`,
+      traceparent: `00-${traceId}-${spanId}-${flags}`,
     };
     if (payload !== undefined) headers["content-type"] = "application/json";
     if (this.config.authguardBearer)

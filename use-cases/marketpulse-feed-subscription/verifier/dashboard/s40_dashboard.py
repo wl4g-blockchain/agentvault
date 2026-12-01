@@ -32,7 +32,7 @@ CASE_HEADER = re.compile(
 
 class E2ES40DashboardVerifier:
     class WalletCreationApi:
-        """Controlled HTTP fixture; it does not stand in for Vault/SQL acceptance."""
+        """Controlled HTTP setup; it does not stand in for Vault/SQL acceptance."""
 
         PRIVATE_KEY = bytes.fromhex("11" * 32)
 
@@ -105,7 +105,7 @@ class E2ES40DashboardVerifier:
                 "id": body["id"],
                 "algorithm": body["algorithm"],
                 "address": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
-                "public_key": "browser-fixture-public-key",
+                "public_key": "browser-setup-public-key",
                 "created_at": int(time.time()),
             }
             self.wallets.insert(0, wallet)
@@ -121,14 +121,16 @@ class E2ES40DashboardVerifier:
             page.on("request", lambda request: requests.append(request.post_data or ""))
             page.on("console", lambda message: console.append(message.text))
             # Instrument the real browser API, without replacing its implementation.
-            page.evaluate("""() => {
+            page.evaluate(
+                """() => {
               window.__e2eeEncryptions = 0;
               const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
               crypto.subtle.encrypt = (...args) => {
                 window.__e2eeEncryptions += 1;
                 return encrypt(...args);
               };
-            }""")
+            }"""
+            )
             page.get_by_role("link", name="Wallets", exact=True).click()
             expect(
                 page.get_by_role("button", name="Create encrypted Wallet")
@@ -499,7 +501,7 @@ class E2ES40DashboardVerifier:
                         "as_of": 1792303000,
                     },
                 )
-            return self._json(route, {"code": "UNHANDLED_BROWSER_FIXTURE"}, status=404)
+            return self._json(route, {"code": "UNHANDLED_BROWSER_SETUP"}, status=404)
 
         @staticmethod
         def _page(
@@ -810,7 +812,7 @@ class E2ES40DashboardVerifier:
                 "Wallet create fetched one RSA public key and submitted one server-decryptable ciphertext",
                 "Malformed input, unavailable/expired sessions and invalid public keys did not submit a Wallet",
                 "EOA plaintext was absent from HTTP requests, browser console and Web Storage",
-                "Wallet encryption used real Chromium Web Crypto and a controlled RSA API fixture; SQL custody is a separate Rust gate",
+                "Wallet encryption used real Chromium Web Crypto and a controlled RSA API setup; SQL custody is a separate Rust gate",
                 "screenshot_gallery=web/screenshots/index.md",
                 *(f"screenshot={path}" for path in relative),
             )

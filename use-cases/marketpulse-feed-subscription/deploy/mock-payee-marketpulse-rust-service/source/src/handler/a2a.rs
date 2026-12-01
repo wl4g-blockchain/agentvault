@@ -1,5 +1,5 @@
 use super::feed::{call_tool, header_text, json, text, FeedHandler};
-use agentvault_sdk::{A2aCall, A2aTaskStore, SettledIncomingPayment};
+use agentvault_sdk::{A2aCall, A2aTaskStore, PaymentVerification};
 use axum::{
     body::{Body, Bytes},
     extract::{Extension, State},
@@ -11,7 +11,7 @@ impl FeedHandler {
     /// Delivers the native Task using the same durable news operation as MCP.
     pub async fn a2a(
         State(handler): State<Self>,
-        payment: Option<Extension<SettledIncomingPayment>>,
+        payment: Option<Extension<PaymentVerification>>,
         headers: HeaderMap,
         body: Bytes,
     ) -> Response<Body> {
@@ -26,7 +26,7 @@ impl FeedHandler {
 
     async fn a2a_delivery(
         &self,
-        payment: Option<SettledIncomingPayment>,
+        payment: Option<PaymentVerification>,
         headers: &HeaderMap,
         body: &[u8],
     ) -> Result<Response<Body>, Box<dyn std::error::Error + Send + Sync>> {

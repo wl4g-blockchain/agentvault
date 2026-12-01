@@ -23,24 +23,27 @@ impl A2aPaymentCall {
         "agentvault.payment.scenario_id",
         "agentvault.payment.price_id",
     ];
+    fn task_metadata(&self, task: &mut Task) -> Result<()> {
+        let target = task.metadata.get_or_insert_default();
+        if let Some(trusted) = &self.task.metadata {
+            for (key, value) in target.iter() {
+                if key.starts_with("agentvault.payment.") && trusted.get(key) != Some(value) {
+                    return Err(A2aCall::invalid("handler changed payment scope"));
+                }
+            }
+            for (key, value) in trusted {
+                if key.starts_with("agentvault.payment.") {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Ok(())
+    }
     async fn persist(&self, mut task: Task) -> Result<()> {
         if self.task.id != task.id || self.task.context_id != task.context_id {
             return Err(A2aCall::invalid("A2A response changed task/context"));
         }
-        let target = task.metadata.get_or_insert_default();
-        for key in Self::SCOPE {
-            let value = self
-                .task
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get(key))
-                .cloned()
-                .unwrap_or(Value::Null);
-            if target.get(key).is_some_and(|v| v != &value) {
-                return Err(A2aCall::invalid("handler changed payment scope"));
-            }
-            target.insert(key.into(), value);
-        }
+        self.task_metadata(&mut task)?;
         self.store.save(&task).await
     }
 }
@@ -156,10 +159,85 @@ impl<T> PayeeMiddleware<T> {
             .get(&challenge.protocol)?
             .a2a_payment_required(challenge, &call.task, rejected)?;
         if let ProtocolMcpPaymentRequired::Result(result) = &wire {
-            call.persist(A2aCall::task(&json!({"result":result}))?).await?;
+            let accepted = call
+                .task
+                .metadata
+                .as_ref()
+                .is_some_and(|meta| meta.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true)));
+            if !accepted || rejected {
+                let mut task = A2aCall::task(&json!({"result":result}))?;
+                if accepted {
+                    task.status.state = call.task.status.state.clone();
+                }
+                call.persist(task).await?;
+            }
         }
         Ok(wire)
     }
+    pub async fn a2a_executing(
+        &self,
+        call: &mut A2aPaymentCall,
+        verification: &crate::PaymentVerification,
+    ) -> Result<Option<Task>> {
+        let meta = call.task.metadata.as_ref();
+        let previous = meta.and_then(|value| value.get("agentvault.payment.execution_hash"));
+        if previous.is_some_and(|value| value != &verification.intent.request_hash) {
+            return Err(A2aCall::invalid("A2A execution belongs to another request"));
+        }
+        let terminal = matches!(
+            call.task.status.state,
+            TaskState::Completed | TaskState::Failed | TaskState::Canceled | TaskState::Rejected
+        );
+        if previous.is_none() && terminal {
+            return Err(A2aCall::invalid("terminal A2A Task has no execution binding"));
+        }
+        if previous.is_some()
+            && (terminal
+                || meta.is_some_and(|value| {
+                    value.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true))
+                }))
+        {
+            return Ok(Some(call.task.clone()));
+        }
+        let mut task = self
+            .protocols
+            .get(&verification.intent.protocol)?
+            .a2a_verified(&call.task)?;
+        let meta = task.metadata.get_or_insert_default();
+        meta.insert(
+            "agentvault.payment.execution_hash".into(),
+            json!(verification.intent.request_hash),
+        );
+        meta.insert("agentvault.payment.execution_accepted".into(), json!(false));
+        call.task = task.clone();
+        call.persist(task).await?;
+        Ok(None)
+    }
+
+    pub async fn a2a_accepted(&self, call: &mut A2aPaymentCall, message: &Value) -> Result<bool> {
+        A2aCall::response(message, &call.call.wire["id"])?;
+        if message.get("error").is_some() {
+            return Ok(false);
+        }
+        let mut task = A2aCall::task(message)?;
+        let mut bound = call.call.clone();
+        bound.bind(&task)?;
+        self.protocols.a2a_validate_response(message, &call.task)?;
+        call.task_metadata(&mut task)?;
+        let accepted = matches!(
+            task.status.state,
+            TaskState::Submitted | TaskState::Working | TaskState::Completed
+        );
+        if accepted {
+            task.metadata
+                .get_or_insert_default()
+                .insert("agentvault.payment.execution_accepted".into(), json!(true));
+        }
+        call.task = task.clone();
+        call.persist(task).await?;
+        Ok(accepted)
+    }
+
     pub async fn a2a_receipt(
         &self,
         call: &A2aPaymentCall,
@@ -168,13 +246,6 @@ impl<T> PayeeMiddleware<T> {
         payment: &SettledIncomingPayment,
     ) -> Result<Value> {
         A2aCall::response(&message, &call.call.wire["id"])?;
-        if self
-            .protocols
-            .a2a_evidence(&message, self.config().max_body_bytes)?
-            .is_some()
-        {
-            return Err(A2aCall::invalid("handler supplied payment receipt"));
-        }
         if let Some(error) = message.as_object_mut().and_then(|m| m.remove("error")) {
             let mut task = serde_json::to_value(&call.task).map_err(|e| A2aCall::invalid(&e.to_string()))?;
             task["status"] = json!({"state":"failed","message":{"kind":"message","role":"agent","messageId":uuid::Uuid::new_v4().to_string(),"taskId":call.task.id,"contextId":call.task.context_id,"parts":[{"kind":"data","data":{"jsonrpc_error":error}}]}});
@@ -182,9 +253,24 @@ impl<T> PayeeMiddleware<T> {
         }
         let mut bound = call.call.clone();
         bound.bind(&A2aCall::task(&message)?)?;
-        self.protocols
-            .get(&payment.receipt.protocol)?
-            .a2a_inject_receipt(&mut message, challenge, payment)?;
+        self.protocols.get(&payment.receipt.protocol)?.a2a_inject_receipt(
+            &mut message,
+            challenge,
+            payment,
+            Some(&call.task),
+        )?;
+        self.protocols.a2a_evidence(&message, self.config().max_body_bytes)?;
+        if call
+            .task
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| meta.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true)))
+        {
+            if message["result"]["metadata"].is_null() {
+                message["result"]["metadata"] = json!({});
+            }
+            message["result"]["metadata"]["agentvault.payment.execution_accepted"] = json!(true);
+        }
         call.persist(A2aCall::task(&message)?).await?;
         Ok(message)
     }

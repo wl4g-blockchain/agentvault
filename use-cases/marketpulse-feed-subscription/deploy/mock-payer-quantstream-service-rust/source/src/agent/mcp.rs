@@ -105,18 +105,18 @@ impl MCPHelper {
     /// # Errors
     ///
     /// Returns an error when payment, MCP transport, or response validation fails.
-    pub async fn realtime_news(&self, run_id: &str, fail_after_settlement_once: bool) -> Result<ToolResult, DynError> {
-        self.call(REALTIME_TOOL, run_id, fail_after_settlement_once).await
+    pub async fn realtime_news(&self, run_id: &str, fail_after_verification_once: bool) -> Result<ToolResult, DynError> {
+        self.call(REALTIME_TOOL, run_id, fail_after_verification_once).await
     }
 
     async fn call(
         &self,
         tool: &'static str,
         run_id: &str,
-        fail_after_settlement_once: bool,
+        fail_after_verification_once: bool,
     ) -> Result<ToolResult, DynError> {
         if tool == REALTIME_TOOL && env::var("MARKETPULSE_MESSAGE_PROTOCOL").is_ok_and(|value| value == "a2a") {
-            return self.a2a(run_id, fail_after_settlement_once).await;
+            return self.a2a(run_id, fail_after_verification_once).await;
         }
         let paid = tool == REALTIME_TOOL;
         let mut meta = RequestMetaObject::new();
@@ -125,7 +125,7 @@ impl MCPHelper {
             json!({
                 "runId": run_id,
                 "paid": paid,
-                "failAfterSettlement": fail_after_settlement_once,
+                "failAfterVerification": fail_after_verification_once,
             }),
         );
         let mut params = CallToolRequestParams::new(tool).with_arguments(JsonObject::new());
@@ -149,7 +149,7 @@ impl MCPHelper {
             payment_intent_id,
         })
     }
-    async fn a2a(&self, run_id: &str, fail_after_settlement: bool) -> Result<ToolResult, DynError> {
+    async fn a2a(&self, run_id: &str, fail_after_verification: bool) -> Result<ToolResult, DynError> {
         let url = env::var("MARKETPULSE_A2A_URL").unwrap_or(format!(
             "{}/a2a",
             required_env("MARKETPULSE_URL")?.trim_end_matches("/mcp")
@@ -164,8 +164,8 @@ impl MCPHelper {
                 .to_string(),
             )
             .with_payment(PayerRequestContext::new(run_id)?);
-        if fail_after_settlement {
-            request = request.header("x-e2e-fail-after-settlement", "once");
+        if fail_after_verification {
+            request = request.header("x-e2e-fail-after-verification", "once");
         }
         let mut response = request.send().await?;
         let payment_intent_id = response
@@ -243,8 +243,8 @@ impl StreamableHttpClient for AgentVaultMCPClient {
         }
         if let Some(operation) = operation.as_ref() {
             request = request.header("x-run-id", &operation.run_id);
-            if operation.fail_after_settlement {
-                request = request.header("x-e2e-fail-after-settlement", "once");
+            if operation.fail_after_verification {
+                request = request.header("x-e2e-fail-after-verification", "once");
             }
             if operation.paid {
                 let context = PayerRequestContext::new(&operation.run_id)
@@ -313,7 +313,7 @@ impl StreamableHttpClient for AgentVaultMCPClient {
 struct MCPOperation {
     run_id: String,
     paid: bool,
-    fail_after_settlement: bool,
+    fail_after_verification: bool,
 }
 
 impl MCPOperation {
@@ -325,8 +325,8 @@ impl MCPOperation {
         Some(Self {
             run_id: agentvault.get("runId")?.as_str()?.to_owned(),
             paid: agentvault.get("paid")?.as_bool()?,
-            fail_after_settlement: agentvault
-                .get("failAfterSettlement")
+            fail_after_verification: agentvault
+                .get("failAfterVerification")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })

@@ -311,6 +311,12 @@ async fn serializes_budget_reservations_and_posts_settlement_atomically() {
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].intent.id, current.id);
     assert_eq!(claimed[0].attempt_no, 1);
+    assert!(matches!(
+        PaymentSqliteRepository::new(storage.clone())
+            .renew_reconciliation_lease(&current.id, "another-worker", submitted_at + 60)
+            .await,
+        Err(Error::ReconciliationLeaseLost)
+    ));
     PaymentSqliteRepository::new(storage.clone())
         .renew_reconciliation_lease(&current.id, "sqlite-reconciler", submitted_at + 60)
         .await
@@ -319,6 +325,12 @@ async fn serializes_budget_reservations_and_posts_settlement_atomically() {
         .release_reconciliation_lease(&current.id, "sqlite-reconciler", submitted_at + 5)
         .await
         .unwrap();
+    assert!(matches!(
+        PaymentSqliteRepository::new(storage.clone())
+            .release_reconciliation_lease(&current.id, "sqlite-reconciler", submitted_at + 5)
+            .await,
+        Err(Error::ReconciliationLeaseLost)
+    ));
     sqlx::query("UPDATE pay_intent SET status = 'submitted' WHERE id = ?1 AND status = 'signed'")
         .bind(&current.id)
         .execute(storage.pool())

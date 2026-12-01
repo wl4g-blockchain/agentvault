@@ -58,6 +58,10 @@ public final class ProtocolRegistry {
         return selected;
     }
 
+    public void a2aValidateResponse(JsonNode message, io.a2a.spec.Task previous) {
+        for (var adapter : adapters.values()) adapter.a2aValidateResponse(message, previous);
+    }
+
     public void a2aStripCredentials(JsonNode message) {
         adapters.values().forEach(adapter -> adapter.a2aStripCredential(message));
     }

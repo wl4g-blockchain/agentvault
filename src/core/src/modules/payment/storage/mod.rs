@@ -299,8 +299,10 @@ pub trait IIntentRepository: Send + Sync {
     /// Created rows are eligible only when their durable `expires_at` is due.
     async fn claim_reconciliation(&self, request: &ReconciliationLeaseRequest) -> Result<Vec<ReconciliationClaim>>;
 
+    /// Returns `ReconciliationLeaseLost` if ownership changed or the intent completed.
     async fn renew_reconciliation_lease(&self, intent_id: &str, owner: &str, lease_until: i64) -> Result<()>;
 
+    /// Returns `ReconciliationLeaseLost` without modifying a superseded claim.
     async fn release_reconciliation_lease(&self, intent_id: &str, owner: &str, next_attempt_at: i64) -> Result<()>;
 
     /// Commits settlement atomically. Any reserved intent must become

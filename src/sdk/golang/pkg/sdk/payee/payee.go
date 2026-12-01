@@ -8,12 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/a2aproject/a2a-go/a2a"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/wl4g-blockchain/agentvault/src/sdk/golang/pkg/sdk/config"
 	"github.com/wl4g-blockchain/agentvault/src/sdk/golang/pkg/sdk/model"
@@ -39,12 +46,74 @@ type mcpCall struct {
 	a2a                *a2aPaymentCall
 }
 
+// PaymentStage instruments the host's OpenTelemetry pipeline; a Prometheus
+// reader/exporter exposes the same low-cardinality instruments.
+type PaymentStage struct {
+	enabled    bool
+	tracer     trace.Tracer
+	operations metric.Int64Counter
+	duration   metric.Float64Histogram
+	active     metric.Int64UpDownCounter
+}
+
+func (stage *PaymentStage) initialize(enabled *bool) {
+	stage.enabled = enabled == nil || *enabled
+	stage.tracer = otel.Tracer("agentvault.sdk")
+	meter := otel.Meter("agentvault.sdk")
+	stage.operations, _ = meter.Int64Counter("agentvault.sdk.payee.stage.operations", metric.WithUnit("{operation}"))
+	stage.duration, _ = meter.Float64Histogram("agentvault.sdk.payee.stage.duration", metric.WithUnit("s"))
+	stage.active, _ = meter.Int64UpDownCounter("agentvault.sdk.payee.stage.active", metric.WithUnit("{operation}"))
+}
+
+func (stage *PaymentStage) run(ctx context.Context, phase string, operation model.PayeeOperation, action func(context.Context) (bool, error)) (accepted bool, err error) {
+	if !stage.enabled {
+		return action(ctx)
+	}
+	attrs := []attribute.KeyValue{attribute.String("phase", phase), attribute.String("protocol", operation.Protocol)}
+	ctx, span := stage.tracer.Start(ctx, "agentvault.sdk.payee."+phase, trace.WithAttributes(append(attrs, attribute.String("run_id", operation.RunID))...))
+	started := time.Now()
+	stage.active.Add(ctx, 1, metric.WithAttributes(attrs...))
+	outcome := "failure"
+	defer func() {
+		if err != nil {
+			var rejected *PaymentRejectedError
+			if phase == "verify" && errors.As(err, &rejected) {
+				outcome = "rejected"
+			} else if phase == "settle" {
+				outcome = "unknown"
+			}
+			span.SetAttributes(attribute.String("error.type", fmt.Sprintf("%T", err)))
+		} else if accepted {
+			outcome = "success"
+		}
+		span.SetAttributes(attribute.String("outcome", outcome))
+		if outcome == "success" {
+			span.SetStatus(codes.Ok, "")
+		} else {
+			span.SetStatus(codes.Error, "payment stage failed")
+		}
+		labels := append(attrs, attribute.String("outcome", outcome))
+		stage.operations.Add(ctx, 1, metric.WithAttributes(labels...))
+		stage.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(labels...))
+		stage.active.Add(ctx, -1, metric.WithAttributes(attrs...))
+		span.End()
+	}()
+	return action(ctx)
+}
+
+func (stage *PaymentStage) skip(ctx context.Context, phase string, operation model.PayeeOperation) {
+	if stage.enabled {
+		stage.operations.Add(ctx, 1, metric.WithAttributes(attribute.String("phase", phase), attribute.String("protocol", operation.Protocol), attribute.String("outcome", "skipped")))
+	}
+}
+
 // PayeeMiddleware owns challenge, credential verification, and settlement.
 // Framework adapters only translate their request/response types.
 type PayeeMiddleware struct {
 	api       *transport.Client
 	config    config.PayeeConfig
 	protocols *protocol.Registry
+	stages    PaymentStage
 }
 
 func NewPayeeMiddleware(wire transport.Transport, settings config.PayeeConfig) (*PayeeMiddleware, error) {
@@ -59,7 +128,9 @@ func NewPayeeMiddleware(wire transport.Transport, settings config.PayeeConfig) (
 	if err != nil {
 		return nil, err
 	}
-	return &PayeeMiddleware{api: transport.NewClient(wire), config: settings, protocols: protocols}, nil
+	middleware := &PayeeMiddleware{api: transport.NewClient(wire), config: settings, protocols: protocols}
+	middleware.stages.initialize(settings.TelemetryEnabled)
+	return middleware, nil
 }
 
 func (middleware *PayeeMiddleware) Gin(routes ...GinPayeeRoute) *GinPayeeMiddleware {
@@ -334,8 +405,25 @@ func (middleware *PayeeMiddleware) encodeMCPPaymentRequired(
 	if err != nil || int64(len(body)) > middleware.config.MaxBodyBytes {
 		return nil, errors.New("MCP payment challenge is invalid or oversized")
 	}
-	if err := middleware.persistA2ATask(call, body); err != nil {
-		return nil, err
+	if call.a2a == nil || call.a2a.task.Metadata["agentvault.payment.execution_accepted"] != true {
+		if err := middleware.persistA2ATask(call, body); err != nil {
+			return nil, err
+		}
+	} else if rejected && wire.Result != nil {
+		var response struct {
+			Result *a2a.Task `json:"result"`
+		}
+		if err := json.Unmarshal(body, &response); err != nil {
+			return nil, err
+		}
+		response.Result.Status.State = call.a2a.task.Status.State
+		cached, err := json.Marshal(response)
+		if err != nil {
+			return nil, err
+		}
+		if err := middleware.persistA2ATask(call, cached); err != nil {
+			return nil, err
+		}
 	}
 	return body, nil
 }
@@ -382,6 +470,23 @@ func (middleware *PayeeMiddleware) decodeMCPResponse(
 	var message map[string]any
 	if err := decoder.Decode(&message); err != nil || !reflect.DeepEqual(message["id"], call.ID) {
 		return nil, nil, errors.New("paid MCP response id does not match its request")
+	}
+	var trailing any
+	_, hasResult := message["result"]
+	_, hasError := message["error"]
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) || message["jsonrpc"] != "2.0" || hasResult == hasError {
+		return nil, nil, errors.New("invalid JSON-RPC execution response")
+	}
+	if call.a2a == nil {
+		meta := message["_meta"]
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		if _, evidence, err := middleware.protocols.MCPMerchantEvidence(meta, middleware.config.MaxBodyBytes); err != nil {
+			return nil, nil, err
+		} else if evidence != nil {
+			return nil, nil, errors.New("handler supplied root payment metadata")
+		}
 	}
 	result, ok := message["result"].(map[string]any)
 	if !ok {
@@ -431,65 +536,94 @@ func (middleware *PayeeMiddleware) Challenge(ctx context.Context, operation mode
 	return challenge, nil
 }
 
-func (middleware *PayeeMiddleware) Protect(ctx context.Context, operation model.PayeeOperation) (*model.ProtectionOutcome, error) {
-	slog.Info("payee middleware intercepted protected operation",
-		"event.name", "agentvault.sdk.payee.intercepted", "run.id", operation.RunID,
-		"scenario.id", operation.ScenarioID)
+func (middleware *PayeeMiddleware) Protect(ctx context.Context, operation model.PayeeOperation, execute ...func(context.Context, *model.PaymentVerification) (bool, error)) (out *model.ProtectionOutcome, resultErr error) {
+	if middleware.stages.enabled {
+		var span trace.Span
+		ctx, span = middleware.stages.tracer.Start(ctx, "agentvault.sdk.payee", trace.WithAttributes(attribute.String("protocol", operation.Protocol), attribute.String("run_id", operation.RunID)))
+		defer func() {
+			if resultErr != nil || (out != nil && out.Outcome == "execution_failed") {
+				span.SetStatus(codes.Error, "payment workflow failed")
+			} else {
+				span.SetStatus(codes.Ok, "")
+			}
+			if out != nil {
+				span.SetAttributes(attribute.String("outcome", out.Outcome))
+			}
+			span.End()
+		}()
+	}
+
+	slog.Info("payee intercepted", "event.name", "agentvault.sdk.payee.intercepted", "run.id", operation.RunID, "scenario.id", operation.ScenarioID)
 	challenge, err := middleware.Challenge(ctx, operation)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("payee middleware created payment challenge",
-		"event.name", "agentvault.sdk.payee.challenge_created", "run.id", operation.RunID,
-		"payment.challenge_hash", challenge.ChallengeHash)
+	slog.Info("payee created challenge", "event.name", "agentvault.sdk.payee.challenge_created", "run.id", operation.RunID, "payment.challenge_hash", challenge.ChallengeHash)
 	if operation.CredentialPayload == nil {
 		return &model.ProtectionOutcome{Outcome: "payment_required", Challenge: challenge}, nil
 	}
-	verifyContext, err := operation.ChallengeContext()
+	var verification *model.PaymentVerification
+	_, err = middleware.stages.run(ctx, "verify", operation, func(stageCtx context.Context) (bool, error) {
+		verifyContext, err := operation.ChallengeContext()
+		if err != nil {
+			return false, err
+		}
+		verification, err = middleware.verifyPayment(stageCtx, model.VerifyPaymentRequest{OperationContext: verifyContext,
+			ChallengeHash: challenge.ChallengeHash, RequestHash: operation.RequestHash,
+			Credential: model.PaymentCredential{Protocol: operation.Protocol, ChallengeHash: challenge.ChallengeHash, CredentialHash: "untrusted", Payload: operation.CredentialPayload}})
+		if err != nil {
+			return false, err
+		}
+		if !verification.Valid {
+			return false, &PaymentRejectedError{Challenge: challenge}
+		}
+		if verification.VerificationRef == "" {
+			return false, errors.New("valid verification omitted verification_ref")
+		}
+		if err := middleware.validateVerificationBinding(operation, challenge, verification); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 	if err != nil {
+		middleware.stages.skip(ctx, "execute", operation)
+		middleware.stages.skip(ctx, "settle", operation)
 		return nil, err
 	}
-	verification, err := middleware.verifyPayment(ctx, model.VerifyPaymentRequest{
-		OperationContext: verifyContext,
-		ChallengeHash:    challenge.ChallengeHash, RequestHash: operation.RequestHash,
-		Credential: model.PaymentCredential{
-			Protocol: operation.Protocol, ChallengeHash: challenge.ChallengeHash,
-			CredentialHash: "untrusted", Payload: operation.CredentialPayload,
-		},
+	slog.Info("payee verified", "event.name", "agentvault.sdk.payee.verified", "run.id", operation.RunID, "payment.intent_id", verification.Intent.ID)
+	accepted, err := middleware.stages.run(ctx, "execute", operation, func(stageCtx context.Context) (bool, error) {
+		if len(execute) != 1 || execute[0] == nil {
+			return false, errors.New("payee requires one business execution callback")
+		}
+		return execute[0](stageCtx, verification)
+	})
+	if err != nil || !accepted {
+		middleware.stages.skip(ctx, "settle", operation)
+		if err != nil {
+			return nil, errors.New("business execution failed")
+		}
+		return &model.ProtectionOutcome{Outcome: "execution_failed", Challenge: challenge}, nil
+	}
+	slog.Info("payee executed", "event.name", "agentvault.sdk.payee.executed", "run.id", operation.RunID, "payment.intent_id", verification.Intent.ID)
+	var payment *model.SettledIncomingPayment
+	_, err = middleware.stages.run(ctx, "settle", operation, func(stageCtx context.Context) (bool, error) {
+		settlement, err := operation.SettlementContext()
+		if err != nil {
+			return false, err
+		}
+		payment, err = middleware.settlePayment(stageCtx, model.SettlePaymentRequest{OperationContext: settlement, IntentID: verification.Intent.ID, VerificationRef: verification.VerificationRef})
+		if err != nil {
+			return false, err
+		}
+		if err := middleware.validateSettlementBinding(operation, verification, payment); err != nil {
+			return false, err
+		}
+		return true, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if !verification.Valid {
-		return nil, &PaymentRejectedError{Challenge: challenge}
-	}
-	if verification.VerificationRef == "" {
-		return nil, errors.New("valid AgentVault verification omitted verification_ref")
-	}
-	if err := (PayeeMiddleware{}).validateVerificationBinding(operation, challenge, verification); err != nil {
-		return nil, err
-	}
-	slog.Info("payee middleware verified payment credential",
-		"event.name", "agentvault.sdk.payee.verified", "run.id", operation.RunID,
-		"payment.intent_id", verification.Intent.ID)
-	settlementContext, err := operation.SettlementContext()
-	if err != nil {
-		return nil, err
-	}
-	payment, err := middleware.settlePayment(ctx, model.SettlePaymentRequest{
-		OperationContext: settlementContext,
-		IntentID:         verification.Intent.ID,
-		VerificationRef:  verification.VerificationRef,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := (PayeeMiddleware{}).validateSettlementBinding(operation, verification, payment); err != nil {
-		return nil, err
-	}
-	slog.Info("payee middleware settled payment",
-		"event.name", "agentvault.sdk.payee.settled", "run.id", operation.RunID,
-		"payment.intent_id", payment.Intent.ID)
+	slog.Info("payee settled", "event.name", "agentvault.sdk.payee.settled", "run.id", operation.RunID, "payment.intent_id", payment.Intent.ID)
 	return &model.ProtectionOutcome{Outcome: "authorized", Challenge: challenge, Payment: payment}, nil
 }
 

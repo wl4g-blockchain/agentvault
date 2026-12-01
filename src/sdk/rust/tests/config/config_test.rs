@@ -15,6 +15,7 @@ fn role_configuration_validates_limits_and_redacts_edge_secrets() {
         .validate()
         .is_err());
     assert!(PayeeConfig {
+        telemetry_enabled: true,
         max_body_bytes: 0,
         ..PayeeConfig::default()
     }

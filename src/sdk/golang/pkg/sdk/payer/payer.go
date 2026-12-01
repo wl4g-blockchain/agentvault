@@ -280,12 +280,17 @@ func (m *PayerMiddleware) Report(ctx context.Context, operation model.PayerReque
 	if evidence != nil && protocolName != adapter.Name() {
 		return errors.New("HTTP settlement receipt protocol does not match the paid credential")
 	}
+	executionFailed := false
 	var mcpEvidence *protocol.MerchantEvidence
 	if len(response.Body) > 0 {
 		decoder := json.NewDecoder(bytes.NewReader(response.Body))
 		decoder.UseNumber()
 		var message map[string]any
 		if err := decoder.Decode(&message); err == nil {
+			if message["jsonrpc"] == "2.0" {
+				result, _ := message["result"].(map[string]any)
+				executionFailed = message["error"] != nil || result["isError"] == true
+			}
 			meta := any(map[string]any{})
 			if result, ok := message["result"].(map[string]any); ok && result["_meta"] != nil {
 				meta = result["_meta"]
@@ -308,6 +313,9 @@ func (m *PayerMiddleware) Report(ctx context.Context, operation model.PayerReque
 		evidence = mcpEvidence
 	}
 	if evidence == nil {
+		if executionFailed {
+			return nil
+		}
 		if response.Status >= 200 && response.Status < 300 {
 			return fmt.Errorf("successful %s response has no settlement evidence; payment remains reserved", adapter.Name())
 		}
@@ -335,9 +343,17 @@ func (m *PayerMiddleware) Deliver(
 	payment *model.AuthorizedPayment,
 	send func(attemptNo int) (model.PayerHTTPResponse, error),
 	discard func(),
+	report ...func(model.PayerHTTPResponse) error,
 ) error {
 	if send == nil || discard == nil {
 		return errors.New("payer delivery callbacks are not configured")
+	}
+	reporter := func(response model.PayerHTTPResponse) error { return m.Report(ctx, operation, payment, response) }
+	if len(report) > 1 || (len(report) == 1 && report[0] == nil) {
+		return errors.New("invalid payer report callback")
+	}
+	if len(report) == 1 {
+		reporter = report[0]
 	}
 	for attempt := 0; attempt <= m.config.DeliveryRetries; attempt++ {
 		slog.Info("payer middleware is delivering signed request",
@@ -347,7 +363,7 @@ func (m *PayerMiddleware) Deliver(
 		if err != nil {
 			return err
 		}
-		if err := m.Report(ctx, operation, payment, response); err != nil {
+		if err := reporter(response); err != nil {
 			discard()
 			return err
 		}

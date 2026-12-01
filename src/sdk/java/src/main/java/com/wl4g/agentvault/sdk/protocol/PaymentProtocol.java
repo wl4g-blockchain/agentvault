@@ -1,7 +1,6 @@
 package com.wl4g.agentvault.sdk.protocol;
 
 import com.fasterxml.jackson.databind.JsonNode;
-
 import com.wl4g.agentvault.sdk.model.Base.HttpCredential;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Base.PaymentCredential;
@@ -144,8 +143,26 @@ public interface PaymentProtocol {
         return null;
     }
 
+    default io.a2a.spec.Task a2aVerified(io.a2a.spec.Task task) {
+        var value =
+                com.wl4g.agentvault.sdk.model.A2a.object(
+                        com.wl4g.agentvault.sdk.model.A2a.JSON.valueToTree(task));
+        com.wl4g.agentvault.sdk.model.A2a.object(value.get("status")).put("state", "working");
+        return com.wl4g.agentvault.sdk.model.A2a.JSON.convertValue(value, io.a2a.spec.Task.class);
+    }
+
+    default void a2aValidateResponse(JsonNode message, io.a2a.spec.Task previous) {}
+
     default void a2aInjectReceipt(
             JsonNode message, PaymentChallenge challenge, SettledIncomingPayment payment) {
+        a2aInjectReceipt(message, challenge, payment, null);
+    }
+
+    default void a2aInjectReceipt(
+            JsonNode message,
+            PaymentChallenge challenge,
+            SettledIncomingPayment payment,
+            io.a2a.spec.Task task) {
         throw new IllegalArgumentException("A2A unsupported");
     }
 

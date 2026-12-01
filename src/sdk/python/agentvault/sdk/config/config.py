@@ -54,6 +54,8 @@ class PayeeConfig:
     max_body_bytes: int = 1024 * 1024
     protocols: tuple[str, ...] = ("x402", "mpp")
 
+    telemetry_enabled: bool = True
+
     def __post_init__(self) -> None:
         if self.max_body_bytes <= 0:
             raise ValueError("payee middleware body limit must be positive")

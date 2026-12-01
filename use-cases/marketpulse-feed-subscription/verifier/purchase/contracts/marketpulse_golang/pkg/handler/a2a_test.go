@@ -26,11 +26,11 @@ func TestA2AFeedReusesDurableBusinessDelivery(t *testing.T) {
 	canonical, _ := json.Marshal(gin.H{"jsonrpc": "2.0", "id": runID, "method": "tools/call", "params": gin.H{"name": "marketpulse.realtime_news", "arguments": gin.H{}}})
 	digest := sha256.Sum256(append([]byte("marketpulse.mcp.request.v1\x00"), canonical...))
 	hash := hex.EncodeToString(digest[:])
-	payment := &model.SettledIncomingPayment{Intent: model.PaymentIntent{ID: "intent-1", RunID: runID}}
-	if err = repository.RecordSettled(runID, hash, payment); err != nil {
+	payment := &model.PaymentVerification{Intent: model.PaymentIntent{ID: "intent-1", RunID: runID}}
+	if err = repository.RecordVerified(runID, hash, payment); err != nil {
 		t.Fatal(err)
 	}
-	if err = repository.RecordDelivered(runID, hash, `{"jsonrpc":"2.0","id":"run-a2a-1","result":{"structuredContent":{"news":[],"paid":true,"intentId":"intent-1"}}}`); err != nil {
+	if err = repository.RecordPrepared(runID, hash, `{"jsonrpc":"2.0","id":"run-a2a-1","result":{"structuredContent":{"news":[],"paid":true,"intentId":"intent-1"}}}`); err != nil {
 		t.Fatal(err)
 	}
 	engine := gin.New()

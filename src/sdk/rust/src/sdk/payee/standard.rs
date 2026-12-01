@@ -19,8 +19,12 @@ impl<T> StandardPayeeMiddleware<T> {
 }
 
 impl<T: VaultTransport> StandardPayeeMiddleware<T> {
-    pub async fn handle(&self, request: &StandardPayeeRequest) -> Result<ProtectionOutcome> {
-        self.core.protect(&request.operation).await
+    pub async fn handle<F, Fut>(&self, request: &StandardPayeeRequest, execute: F) -> Result<ProtectionOutcome>
+    where
+        F: FnOnce(crate::PaymentVerification) -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        self.core.protect(&request.operation, execute).await
     }
 }
 

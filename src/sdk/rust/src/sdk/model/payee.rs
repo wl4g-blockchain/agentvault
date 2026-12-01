@@ -128,6 +128,7 @@ pub struct McpProtectionRequest {
 pub enum ProtectionOutcome {
     PaymentRequired { challenge: Box<PaymentChallenge> },
     Authorized { payment: Box<SettledIncomingPayment> },
+    ExecutionFailed { challenge: Box<PaymentChallenge> },
 }
 
 #[cfg(test)]

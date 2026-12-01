@@ -1,8 +1,8 @@
 use super::*;
 
-struct ChargeFixture;
+struct ChargeSetup;
 
-impl ChargeFixture {
+impl ChargeSetup {
     fn asset() -> AssetIdentity {
         AssetIdentity {
             network: "eip155:1337".to_owned(),
@@ -28,9 +28,9 @@ impl ChargeFixture {
 
 #[test]
 fn charge_scope_rejects_network_currency_recipient_and_unsupported_modes() {
-    let asset = ChargeFixture::asset();
-    let recipient = ChargeFixture::recipient();
-    let charge = ChargeFixture::charge();
+    let asset = ChargeSetup::asset();
+    let recipient = ChargeSetup::recipient();
+    let charge = ChargeSetup::charge();
     assert!(TempoFacilitator::validate_charge_scope(&charge, &asset, recipient).is_ok());
     for mutation in [
         json!({"methodDetails":{"chainId":31337}}),

@@ -3,11 +3,11 @@
 | 文档元数据 | 内容 |
 |---|---|
 | 状态 | 架构参考 |
-| 文档版本 | 1.0 |
-| 更新日期 | 2026-11-17 |
+| 文档版本 | 1.1 |
+| 更新日期 | 2026-11-30 |
 | 类型 | 架构 / 接口规范 |
 | 范围 | 支付授权、托管、结算、会计记录与部署边界 |
-| 实现基线 | 仓库运行时代码 `246c241`；本次发布只修改文档 |
+| 实现基线 | 当前工作区；SDK verify → execute → settle 契约见 `src/sdk/README.md` |
 | 对照版本 | [English](AgentVault-Payment-Architecture-Whitepaper.md) |
 
 目录：[摘要](#abstract) · [设计动机](#motivation) · [规范](#specification) · [设计依据](#rationale) · [兼容性](#backwards-compatibility) · [参考实现](#reference-implementation) · [安全考虑](#security-considerations) · [符合性用例](#test-cases) · [参考资料](#references)
@@ -83,17 +83,17 @@ MUST、MUST NOT 表示正确性或安全性的强制要求；SHOULD 表示推荐
 | 9 | Payer 检查实时链上余额与 Gas。 | MUST 在签名前成功；运营快照不能替代此检查。 |
 | 10 | AgentVault 返回 Intent-bound Credential。 | Active Key 对受约束协议计划签名，不返回私钥；签名不是到账。 |
 | 11 | Payer SDK 携 Credential 重试同一资源请求。 | 保持 `run_id` 和原请求绑定。 |
-| 12 | Payee SDK 申请已付款请求的验证和结算。 | Verify/Settle 是两个受支持 API，此处归纳为一个逻辑阶段。 |
-| 13 | AgentVault Payee 调配置的外部 Provider。 | 协议检查与幂等 Provider 操作先于可信入账。 |
+| 12 | Payee SDK 按 verify → execute → settle 处理携凭据请求。 | 12a 调用 Verify；12b 执行业务或持久化受理任务；仅成功后 12c 调用 Settle。三个子步骤复用原 Run；不新增 API。 |
+| 13 | AgentVault Payee 调配置的外部 Provider。 | 13a 验证与 13b 结算分别调用；两者之间由资源应用执行或持久化受理。验证不提交链上转账，结算及证据校验先于可信入账。 |
 | 14 | Provider 返回可信转账证据。 | 校验链、资产、精度、金额、收款人、Effect、确认数；不确定结果进入恢复而非成功。 |
 | 15 | Payee 提交 INBOUND 结算与 Ledger Effect。 | Intent、Event、Ledger、Outbox 在同一 SQL 事务提交。 |
-| 16 | Payee 向资源服务返回确认 Receipt。 | 此后才允许业务资源操作。 |
+| 16 | Payee 向资源服务返回确认 Receipt。 | 此后才释放已缓存的成功业务响应；业务执行或任务受理已在 12b 完成。 |
 | 17 | 资源服务返回业务结果及支付响应。 | 交付保持幂等；付款后交付失败不能再次收费。 |
 | 18 | Payer SDK 上报协议支付响应。 | 仅作为验证线索，不直接授权 Ledger 入账。 |
 | 19 | Payer 通过配置的回执观察独立核验转账。 | 用可信链上事实校验原 Intent 的转账绑定。 |
 | 20 | Payer 提交 OUTBOUND 支付与 Ledger Effect。 | 只有确认后才完成付款方自身会计记录。 |
 
-首次 Challenge 交换和携 Credential 的重试是资源端点的两次调用。预算预留先于签名，入站确认先于交付，付款方会计记录晚于独立确认。图中显式画出决定这些边界的协议响应。
+首次 Challenge 交换和携 Credential 的重试是资源端点的两次调用。同步 execute 成功意味着业务结果已准备；异步 A2A 的 `submitted`/`working` Task 在应用 TaskStore 持久化后即代表受理，不要求后台工作完成。执行失败不调用 Settle；结算响应丢失保留未知资金结果，同 Run 重放已受理任务或持久业务结果并重试幂等结算。资源应用必须以 `run_id` 保证副作用和并发受理幂等；遥测不参与恢复判定。预算预留先于签名，入站确认先于交付，付款方会计记录晚于独立确认。图中显式画出决定这些边界的协议响应。
 
 #### 3.2 公开接口分组
 
@@ -116,7 +116,7 @@ SDK 强类型 DTO 与契约夹具定义 wire 边界；编号阶段不新增路�
 
 候选选择有界，合规 Policy–Wallet membership 分为直接授权、需审批、拒绝三组；同组合规候选优先选择当日已花费加预留较低者，再按请求哈希稳定决胜。多个匹配 Policy 是替代授权，而非隐式限制交集。membership、生命周期、Key Version、快照以及 Scenario/共享 Wallet 双层预算 MUST 在 SQL 锁内再次检查；已有 Intent MUST NOT 通过重试静默换钱包。
 
-同一 Policy 预算单位下，入站与出站限额独立；共享 Wallet 硬限额聚合所有 Scenario 敞口。Approval MUST 只授权一个 Intent、保留原 Run、绑定请求指纹/金额、可过期，并在预留事务内只消费一次；请求人 MUST NOT 审批自身付款。审批 MUST NOT 改写长期 Policy 或绕过 Wallet 硬限额。
+同一 Policy 预算单位下，入站与出站限额独立；共享 Wallet 硬限额聚合所有 Scenario 敞口。Approval MUST 只授权一个 Intent、保留原 Run、绑定请求指纹/金额、可过期，并在预留事务内只消费一次；请求人 MUST NOT 审批自身付款。审批 MUST NOT 改写长期 Policy 或绕过 Wallet 硬限额。同一授权 Principal 的完全相同决策重试 MAY 返回原已消费审批；MUST NOT 签发或消费新的 Grant。Run、金额、决策或审批人绑定发生变化时 MUST 拒绝。
 
 ### 5. 持久状态、会计与恢复
 
@@ -131,7 +131,7 @@ Credential 语义指纹 MUST 在同一支付方向内唯一，MUST NOT 跨请求
 
 SQL 是状态迁移权威。PostgreSQL 使用有序行锁、条件更新和事务 Lease；SQLite 使用 `BEGIN IMMEDIATE`，由单个 AgentVault 进程写入。Ledger MUST 只追加，修正使用精确 Reversal；`(wallet_id, posting_key)` 去重资金事实，可信 `effect_ref` 区分同交易的本金、费用、退款等 Effect。
 
-本地提交失败不能回滚外部转账。运行时 MUST 保留恢复关键证据、在支持时幂等重试外部操作，并对账不确定结果，而不是伪造成功。恢复 MUST 读取精确 `(intent_id, event_type, attempt_no)` 证据，不从分页事件视图推断权威；每个进程使用唯一 SQL Lease Owner。
+本地提交失败不能回滚外部转账。运行时 MUST 保留恢复关键证据、在支持时幂等重试外部操作，并对账不确定结果，而不是伪造成功。恢复 MUST 读取精确 `(intent_id, event_type, attempt_no)` 证据，不从分页事件视图推断权威；每个进程使用唯一 SQL Lease Owner。对账失去租约时 MUST 跳过该任务，不能改写资金或退出整个服务；其他存储和资金迁移错误继续 Fail Closed。
 
 | SQL 聚合 / 支撑记录 | 用途 |
 |---|---|
@@ -169,7 +169,7 @@ MPP session/split/费用代付/machine-token/delegated-key、自动流式 A2A、
 
 Gateway 路由 UI 和已注册 protected 业务/Admin APIs。隔离可信网络 MAY 显式关闭 AuthGuard；此操作开放 HTTP 身份边界，但 MUST NOT 关闭支付领域校验。生产 TLS 和私有数据库/托管访问由运营方负责；健康/指标/诊断使用私有 Management 监听器，不承载目录/支付写接口。
 
-缓存、Secret 投射和遥测服务部署，但不建立资金权威。已配置外部基础设施可通过部署开关替代内置服务；这些内容由部署指南维护，不作为额外支付架构组件展开。
+Payee SDK 为 verify、execute、settle 分别记录 OTel span、调用计数、耗时和在途数量，结果区分成功、失败、拒绝、跳过和结算未知；指标标签保持低基数，Run 仅用于日志和 span。宿主应用配置 exporter；SDK 不另开管理端口。缓存、Secret 投射和遥测服务部署，但不建立资金权威。已配置外部基础设施可通过部署开关替代内置服务；这些内容由部署指南维护，不作为额外支付架构组件展开。
 
 <a id="rationale"></a>
 ## Rationale（设计依据）
@@ -183,7 +183,7 @@ Gateway 路由 UI 和已注册 protected 业务/Admin APIs。隔离可信网络 
 <a id="backwards-compatibility"></a>
 ## Backwards Compatibility（兼容性）
 
-本白皮书发布不修改运行时 API、schema 或部署默认值；SDK 继续使用既有 HTTP 契约和强类型 DTO。业务 gRPC/MQTT 传输及调用方选择的签名投影不属于当前契约；AuthGuard 内部身份集成与遥测传输属于独立基础设施事项。
+本次修订同步已确认的 SDK verify → execute → settle 流程，AgentVault 的 Verify/Settle HTTP API 保持不变。自定义 SDK `protect` 接入必须提供执行回调并接收 `PaymentVerification`，不能把验证成功当作已经结算。框架适配器负责缓存、校验响应和结算后的释放。业务 gRPC/MQTT 传输及调用方选择的签名投影不属于当前契约；AuthGuard 内部身份集成与遥测传输属于独立基础设施事项。
 
 既有 `run_id`、请求指纹、钱包/密钥身份和方向性会计事实 MUST 在重试与升级中保持含义。运营方遵循版本迁移和部署流程，不直接修改历史 Ledger 或加密密钥材料。
 
@@ -223,7 +223,9 @@ Gateway 路由 UI 和已注册 protected 业务/Admin APIs。隔离可信网络 
 | 审批暂停/恢复、越权或自审 | 只有有权限的独立一次性决策恢复原 Intent。 |
 | Retired Key、实时余额/Gas 不足、伪造签名输入 | 签名前 Fail Closed，不静默换钱包。 |
 | Provider 超时、转账不确定、本地提交失败 | 持久证据与 Lease 收敛，不重复入账。 |
-| 入站付款后业务交付失败 | 付款事实有效，交付重试不重复收费。 |
+| 验证后业务执行失败 | 不调用 Settle，不产生成功支付回执。 |
+| A2A 受理后结算响应丢失 | 复用 TaskStore 的已受理 Task 与原 Run，不重复入队，幂等重试结算。 |
+| 入站付款后响应交付失败 | 付款事实有效，响应重试不重复执行或收费。 |
 | 商户响应缺少匹配链上证据 | 不建立已确认 OUTBOUND Ledger。 |
 | 真实 SDK/浏览器旅程 | SQL、链上 Effect、选中钱包、回执和 UI 一致。 |
 

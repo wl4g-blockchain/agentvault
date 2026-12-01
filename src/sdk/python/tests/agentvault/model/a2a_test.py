@@ -61,3 +61,27 @@ class A2ACallTest(unittest.TestCase):
         del embedded["result"]["status"]["message"]["metadata"]["x402.payment.required"]
         with self.assertRaises(ValueError):
             registry.a2a_challenge(embedded, 65536)
+
+    def test_a2a_receipt_history_preserves_failures_and_rejects_ambiguity(self):
+        contract = json.loads(
+            (
+                Path(__file__).resolve().parents[4] / "tests/payment_protocol_a2a.json"
+            ).read_text()
+        )
+        adapter = PaymentProtocolFactory().create(("x402",)).get("x402")
+        response = copy.deepcopy(contract["protocols"]["x402"]["settled_response"])
+        meta = response["result"]["status"]["message"]["metadata"]
+        success = meta["x402.payment.receipts"][0]
+        meta["x402.payment.receipts"] = [contract["failed_receipt"], success, success]
+        self.assertIsNotNone(adapter.a2a_evidence(response, 65536))
+        meta["x402.payment.receipts"].append({**success, "transaction": "0x2222"})
+        with self.assertRaises(ValueError):
+            adapter.a2a_evidence(response, 65536)
+        meta["x402.payment.status"] = "payment-failed"
+        meta["x402.payment.receipts"] = [contract["failed_receipt"]]
+        self.assertIsNone(adapter.a2a_evidence(response, 65536))
+        meta["x402.payment.receipts"] = [
+            {**contract["failed_receipt"], "errorReason": ""}
+        ]
+        with self.assertRaises(ValueError):
+            adapter.a2a_evidence(response, 65536)

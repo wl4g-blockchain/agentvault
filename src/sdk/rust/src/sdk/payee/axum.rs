@@ -1,3 +1,4 @@
+use opentelemetry::trace::FutureExt;
 use std::{
     collections::BTreeMap,
     convert::Infallible,
@@ -176,16 +177,6 @@ where
     }
 }
 
-struct AuthorizedRelease<'a> {
-    parts: Parts,
-    body: &'a [u8],
-    mcp_call: Option<&'a McpCall>,
-    challenge: &'a crate::PaymentChallenge,
-    settlement: crate::SettledIncomingPayment,
-    max_body_bytes: usize,
-    run_id: &'a str,
-}
-
 #[derive(Debug)]
 struct OperationError {
     status: StatusCode,
@@ -245,6 +236,9 @@ impl AxumRequest {
         } else {
             None
         };
+        if store.is_some() && matches!(crate::A2aCall::parse(&body, max_body_bytes), Ok(None)) {
+            return inner.call(Request::from_parts(parts, Body::from(body))).await;
+        }
         let mut operation = match AxumRequest::payment_operation(core, &route, &parts, &body, mcp_call.as_ref()) {
             Ok(operation) => operation,
             Err(error) => return Ok(AxumRequest::error_response(error.status, error.code, &error.message)),
@@ -262,7 +256,53 @@ impl AxumRequest {
             }
         }
         let run_id = operation.run_id.clone();
-        match core.protect_with_challenge(&operation).await {
+        let parent = crate::transport_core::ProducerTraceContext::parent_context(
+            &parts
+                .headers
+                .iter()
+                .filter_map(|(key, value)| value.to_str().ok().map(|value| (key.to_string(), value.to_owned())))
+                .collect(),
+        );
+        let mut captured = None;
+        let capture = &mut captured;
+        let call = mcp_call.as_mut();
+        let replay_body = call
+            .as_ref()
+            .map_or_else(|| body.to_vec(), |call| call.canonical_body.clone());
+        let outcome = core
+            .protect_with_challenge(&operation, move |verification| async move {
+                let mut request = Request::from_parts(parts, Body::from(replay_body));
+                let mut call = call;
+                if let Some(a2a) = call.as_mut().and_then(|call| call.a2a.as_mut()) {
+                    if let Some(task) = core.a2a_executing(a2a, &verification).await? {
+                        let accepted = task.metadata.as_ref().is_some_and(|meta| {
+                            meta.get("agentvault.payment.execution_accepted") == Some(&Value::Bool(true))
+                        }) || task.status.state == a2a_types::TaskState::Completed;
+                        let message = json!({"jsonrpc":"2.0","id":a2a.call.wire["id"],"result":task});
+                        let mut response = Response::new(Body::from(message.to_string()));
+                        response
+                            .headers_mut()
+                            .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                        *capture = Some(response);
+                        return Ok(accepted);
+                    }
+                }
+                request.extensions_mut().insert(verification);
+                let response = match inner.call(request).await {
+                    Ok(value) => value,
+                    Err(never) => match never {},
+                };
+                let (parts, body) = response.into_parts();
+                let bytes = to_bytes(body, max_body_bytes)
+                    .await
+                    .map_err(|_| crate::A2aCall::invalid("paid response exceeds configured limit"))?;
+                let accepted = AxumProtocolResponse::accepted(core, call.as_deref_mut(), &parts, &bytes).await?;
+                *capture = Some(Response::from_parts(parts, Body::from(bytes)));
+                Ok(accepted)
+            })
+            .with_context(parent)
+            .await;
+        match outcome {
             Ok((ProtectionOutcome::PaymentRequired { challenge }, _)) => {
                 if let Some(call) = &mcp_call {
                     if let Some(a2a) = &call.a2a {
@@ -274,21 +314,50 @@ impl AxumRequest {
                     Ok(AxumProtocolResponse::challenge(core, &challenge))
                 }
             }
+            Ok((ProtectionOutcome::ExecutionFailed { .. }, _)) => Ok(captured.unwrap_or_else(|| {
+                AxumRequest::error_response(StatusCode::BAD_GATEWAY, "EXECUTION_FAILED", "missing business response")
+            })),
             Ok((ProtectionOutcome::Authorized { payment }, challenge)) => {
-                AxumRequest::release_authorized(
-                    inner,
-                    core,
-                    AuthorizedRelease {
-                        parts,
-                        body: &body,
-                        mcp_call: mcp_call.as_ref(),
-                        challenge: &challenge,
-                        settlement: *payment,
-                        max_body_bytes,
-                        run_id: &run_id,
-                    },
-                )
-                .await
+                let Some(mut response) = captured else {
+                    return Ok(AxumRequest::error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "EXECUTION_FAILED",
+                        "missing business response",
+                    ));
+                };
+                if let Some(call) = &mcp_call {
+                    response = if let Some(a2a) = &call.a2a {
+                        AxumProtocolResponse::a2a_receipt(core, a2a, &challenge, &payment, response, max_body_bytes)
+                            .await
+                    } else {
+                        AxumProtocolResponse::mcp_receipt(
+                            core,
+                            &challenge,
+                            &payment,
+                            &call.id,
+                            response,
+                            max_body_bytes,
+                        )
+                        .await
+                    };
+                } else {
+                    match core.receipt_response(&payment) {
+                        Ok(receipt) => {
+                            if let Err(error) =
+                                AxumProtocolResponse::apply_headers(response.headers_mut(), &receipt.headers)
+                            {
+                                return Ok(AxumRequest::error_response(
+                                    StatusCode::BAD_GATEWAY,
+                                    "SETTLEMENT_EVIDENCE_INVALID",
+                                    &error,
+                                ));
+                            }
+                        }
+                        Err(error) => return Ok(AxumRequest::sdk_error_response(error)),
+                    }
+                }
+                tracing::info!(event.name="agentvault.sdk.payee.resource_released",run.id=%run_id,payment.intent_id=%payment.intent.id);
+                Ok(response)
             }
             Err(PayeeProtectionError::Rejected { challenge, message }) => {
                 if let Some(call) = &mcp_call {
@@ -307,75 +376,6 @@ impl AxumRequest {
             }
             Err(PayeeProtectionError::Sdk(error)) => Ok(AxumRequest::sdk_error_response(error)),
         }
-    }
-
-    async fn release_authorized<S, T>(
-        inner: &mut S,
-        core: &PayeeMiddleware<T>,
-        release: AuthorizedRelease<'_>,
-    ) -> Result<Response<Body>, Infallible>
-    where
-        S: Service<Request<Body>, Response = Response<Body>, Error = Infallible>,
-    {
-        let AuthorizedRelease {
-            parts,
-            body,
-            mcp_call,
-            challenge,
-            settlement,
-            max_body_bytes,
-            run_id,
-        } = release;
-        let intent_id = settlement.intent.id.clone();
-        let replay_body = mcp_call.map_or_else(|| body.to_vec(), |call| call.canonical_body.clone());
-        let mut request = Request::from_parts(parts, Body::from(replay_body));
-        request.extensions_mut().insert(settlement.clone());
-        let mut response = inner.call(request).await?;
-        if core
-            .merchant_evidence_header_names()
-            .iter()
-            .any(|name| response.headers().contains_key(*name))
-        {
-            return Ok(AxumRequest::error_response(
-                StatusCode::BAD_GATEWAY,
-                "SETTLEMENT_EVIDENCE_INVALID",
-                "paid handler attempted to supply settlement evidence",
-            ));
-        }
-        if let Some(call) = mcp_call {
-            response = if let Some(a2a) = &call.a2a {
-                AxumProtocolResponse::a2a_receipt(core, a2a, challenge, &settlement, response, max_body_bytes).await
-            } else {
-                AxumProtocolResponse::mcp_receipt(core, challenge, &settlement, &call.id, response, max_body_bytes)
-                    .await
-            };
-        } else {
-            let receipt = match core.receipt_response(&settlement) {
-                Ok(value) => value,
-                Err(error) => {
-                    return Ok(AxumRequest::error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "SETTLEMENT_EVIDENCE_INVALID",
-                        &error.to_string(),
-                    ))
-                }
-            };
-            if let Err(error) = AxumProtocolResponse::apply_headers(response.headers_mut(), &receipt.headers) {
-                return Ok(AxumRequest::error_response(
-                    StatusCode::BAD_GATEWAY,
-                    "SETTLEMENT_EVIDENCE_INVALID",
-                    &error,
-                ));
-            }
-        }
-        if response.status().is_success() {
-            tracing::info!(
-                event.name = "agentvault.sdk.payee.resource_released",
-                run.id = %run_id,
-                payment.intent_id = %intent_id
-            );
-        }
-        Ok(response)
     }
 
     fn payment_operation<T>(

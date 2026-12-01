@@ -2,6 +2,8 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
 import httpx
 from typing import Any, Mapping
 from ..config import HttpConfig
@@ -21,6 +23,23 @@ class HttpVaultTransport:
     def request(
         self, method: str, path: str, body: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
+        parent = trace.get_current_span().get_span_context()
+        with trace.get_tracer("agentvault.sdk").start_as_current_span(
+            "agentvault.sdk.transport.http",
+            kind=SpanKind.CLIENT,
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                result = self._request(method, path, body, span, parent)
+                span.set_status(Status(StatusCode.OK))
+                return result
+            except Exception as error:
+                span.set_attribute("error.type", type(error).__name__)
+                span.set_status(Status(StatusCode.ERROR, "Vault HTTP request failed"))
+                raise
+
+    def _request(self, method: str, path: str, body, span, parent) -> dict[str, Any]:
         if (
             method not in ("GET", "POST")
             or not path.startswith("/api/v1/")
@@ -34,25 +53,43 @@ class HttpVaultTransport:
         )
         if len(payload) > self.config.max_response_bytes:
             raise ValueError("AgentVault HTTP request exceeds configured limit")
-        trace_id, span_id = secrets.token_hex(16), secrets.token_hex(8)
+        context = span.get_span_context()
+        actual = context.is_valid and (
+            context.span_id != parent.span_id or span.is_recording()
+        )
+        trace_id, span_id = (
+            (f"{context.trace_id:032x}", f"{context.span_id:016x}")
+            if actual
+            else (
+                f"{parent.trace_id:032x}" if parent.is_valid else secrets.token_hex(16),
+                secrets.token_hex(8),
+            )
+        )
+        parent_id = (
+            f"{parent.span_id:016x}"
+            if parent.is_valid and f"{parent.span_id:016x}" != span_id
+            else ""
+        )
+        flags = f"{int(context.trace_flags):02x}" if context.is_valid else "01"
         headers = {
             "accept": "application/json",
             "accept-encoding": "identity",
-            "traceparent": f"00-{trace_id}-{span_id}-01",
+            "traceparent": f"00-{trace_id}-{span_id}-{flags}",
         }
         if body is not None:
             headers["content-type"] = "application/json"
         if self.config.authguard_bearer:
             headers["authorization"] = "Bearer " + self.config.authguard_bearer
         _LOG.info(
-            "agentvault.sdk.transport.http.produced trace_id=%s span_id=%s parent_id=",
+            "agentvault.sdk.transport.http.produced trace_id=%s span_id=%s parent_id=%s",
             trace_id,
             span_id,
+            parent_id,
             extra={
                 "event_name": "agentvault.sdk.transport.http.produced",
                 "trace_id": trace_id,
                 "span_id": span_id,
-                "parent_id": "",
+                "parent_id": parent_id,
             },
         )
         with self._client.stream(

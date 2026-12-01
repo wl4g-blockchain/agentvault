@@ -1,7 +1,6 @@
 package com.wl4g.agentvault.sdk.payee;
 
 import com.fasterxml.jackson.databind.JsonNode;
-
 import com.wl4g.agentvault.sdk.config.Config.PayeeConfig;
 import com.wl4g.agentvault.sdk.model.Base;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
@@ -23,17 +22,117 @@ import com.wl4g.agentvault.sdk.protocol.PaymentProtocolFactory;
 import com.wl4g.agentvault.sdk.protocol.ProtocolRegistry;
 import com.wl4g.agentvault.sdk.transport.VaultTransport;
 
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.DoubleHistogram;
+import io.opentelemetry.api.metrics.LongCounter;
+import io.opentelemetry.api.metrics.LongUpDownCounter;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+
 /** Transport-neutral inbound challenge, verification, and settlement state machine. */
 public final class PayeeMiddleware {
     private static final System.Logger LOG = System.getLogger("com.wl4g.agentvault.sdk");
     private final VaultTransport transport;
     private final PayeeConfig config;
     private final ProtocolRegistry protocols;
+    private final PaymentStage stages;
+
+    @FunctionalInterface
+    public interface Execution {
+        boolean execute(PaymentVerification verification) throws Exception;
+    }
+
+    private static final class PaymentStage {
+        private final boolean enabled;
+        private final Tracer tracer = GlobalOpenTelemetry.getTracer("agentvault.sdk");
+        private final LongCounter operations;
+        private final LongUpDownCounter active;
+        private final DoubleHistogram duration;
+
+        PaymentStage(boolean enabled) {
+            this.enabled = enabled;
+            var meter = GlobalOpenTelemetry.getMeter("agentvault.sdk");
+            operations =
+                    meter.counterBuilder("agentvault.sdk.payee.stage.operations")
+                            .setUnit("{operation}")
+                            .build();
+            active =
+                    meter.upDownCounterBuilder("agentvault.sdk.payee.stage.active")
+                            .setUnit("{operation}")
+                            .build();
+            duration =
+                    meter.histogramBuilder("agentvault.sdk.payee.stage.duration")
+                            .setUnit("s")
+                            .build();
+        }
+
+        <T> T run(String phase, PayeeOperation operation, java.util.concurrent.Callable<T> action) {
+            if (!enabled) {
+                try {
+                    return action.call();
+                } catch (RuntimeException error) {
+                    throw error;
+                } catch (Exception error) {
+                    throw new IllegalStateException("payment stage failed", error);
+                }
+            }
+            var attributes =
+                    Attributes.builder()
+                            .put("phase", phase)
+                            .put("protocol", operation.protocol())
+                            .build();
+            var span =
+                    tracer.spanBuilder("agentvault.sdk.payee." + phase)
+                            .setAllAttributes(attributes)
+                            .setAttribute("run_id", operation.runId())
+                            .startSpan();
+            long started = System.nanoTime();
+            String outcome = "success";
+            if (enabled) active.add(1, attributes);
+            try (var scope = span.makeCurrent()) {
+                T value = action.call();
+                if (Boolean.FALSE.equals(value)) outcome = "failure";
+                span.setStatus(outcome.equals("success") ? StatusCode.OK : StatusCode.ERROR);
+                return value;
+            } catch (Exception error) {
+                outcome =
+                        phase.equals("verify") && error instanceof InvalidPaymentException
+                                ? "rejected"
+                                : phase.equals("settle") ? "unknown" : "failure";
+                span.setAttribute("error.type", error.getClass().getSimpleName());
+                span.setStatus(StatusCode.ERROR, "payment stage failed");
+                if (error instanceof RuntimeException runtime) throw runtime;
+                throw new IllegalStateException("payment stage failed", error);
+            } finally {
+                span.setAttribute("outcome", outcome);
+                if (enabled) {
+                    var labels = attributes.toBuilder().put("outcome", outcome).build();
+                    operations.add(1, labels);
+                    duration.record((System.nanoTime() - started) / 1_000_000_000.0, labels);
+                    active.add(-1, attributes);
+                }
+                span.end();
+            }
+        }
+
+        void skip(String phase, PayeeOperation operation) {
+            if (enabled)
+                operations.add(
+                        1,
+                        Attributes.builder()
+                                .put("phase", phase)
+                                .put("protocol", operation.protocol())
+                                .put("outcome", "skipped")
+                                .build());
+        }
+    }
 
     public PayeeMiddleware(VaultTransport transport, PayeeConfig config) {
         this.transport = java.util.Objects.requireNonNull(transport, "transport");
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.protocols = new PaymentProtocolFactory().create(config.protocols());
+        this.stages = new PaymentStage(config.telemetryEnabled());
     }
 
     public A2aPayeeMiddleware a2a() {
@@ -128,6 +227,38 @@ public final class PayeeMiddleware {
     }
 
     public ProtectionOutcome protect(PayeeOperation operation) {
+        return protect(
+                operation,
+                verification -> {
+                    throw new IllegalStateException("payee requires a business execution callback");
+                });
+    }
+
+    public ProtectionOutcome protect(PayeeOperation operation, Execution execute) {
+        if (!config.telemetryEnabled()) return protectFlow(operation, execute);
+        var span =
+                GlobalOpenTelemetry.getTracer("agentvault.sdk")
+                        .spanBuilder("agentvault.sdk.payee")
+                        .setAttribute("protocol", operation.protocol())
+                        .setAttribute("run_id", operation.runId())
+                        .startSpan();
+        try (var scope = span.makeCurrent()) {
+            var result = protectFlow(operation, execute);
+            span.setStatus(
+                    result instanceof com.wl4g.agentvault.sdk.model.Payee.ExecutionFailed
+                            ? StatusCode.ERROR
+                            : StatusCode.OK);
+            return result;
+        } catch (RuntimeException error) {
+            span.setAttribute("error.type", error.getClass().getSimpleName());
+            span.setStatus(StatusCode.ERROR, "payment workflow failed");
+            throw error;
+        } finally {
+            span.end();
+        }
+    }
+
+    private ProtectionOutcome protectFlow(PayeeOperation operation, Execution execute) {
         event("agentvault.sdk.payee.intercepted", operation.runId(), null);
         PaymentChallenge challenge = challenge(operation);
         event(
@@ -144,34 +275,64 @@ public final class PayeeMiddleware {
                         "untrusted",
                         operation.credentialPayload(),
                         null);
-        PaymentVerification verification =
-                transport.post(
-                        "/api/v1/payee/verify",
-                        new VerifyPaymentRequest(
-                                operation.challengeContext(),
-                                challengeHash,
-                                operation.requestHash(),
-                                credential),
-                        PaymentVerification.class);
-        if (!verification.valid()) {
-            throw new InvalidPaymentException(challenge);
+        PaymentVerification verification;
+        try {
+            verification =
+                    stages.run(
+                            "verify",
+                            operation,
+                            () -> {
+                                var value =
+                                        transport.post(
+                                                "/api/v1/payee/verify",
+                                                new VerifyPaymentRequest(
+                                                        operation.challengeContext(),
+                                                        challengeHash,
+                                                        operation.requestHash(),
+                                                        credential),
+                                                PaymentVerification.class);
+                                if (!value.valid()) throw new InvalidPaymentException(challenge);
+                                if (value.verificationRef() == null
+                                        || value.verificationRef().isBlank())
+                                    throw new IllegalStateException(
+                                            "valid verification omitted verification_ref");
+                                validateVerificationBinding(operation, challenge, value);
+                                return value;
+                            });
+        } catch (RuntimeException error) {
+            stages.skip("execute", operation);
+            stages.skip("settle", operation);
+            throw error;
         }
-        if (verification.verificationRef() == null || verification.verificationRef().isBlank()) {
-            throw new IllegalStateException(
-                    "valid AgentVault verification omitted verification_ref");
-        }
-        validateVerificationBinding(operation, challenge, verification);
         event("agentvault.sdk.payee.verified", operation.runId(), verification.intent().id());
-        var settlement = operation.settlementContext();
+        boolean accepted;
+        try {
+            accepted = stages.run("execute", operation, () -> execute.execute(verification));
+        } catch (RuntimeException error) {
+            stages.skip("settle", operation);
+            throw new IllegalStateException("business execution failed", error);
+        }
+        if (!accepted) {
+            stages.skip("settle", operation);
+            return new com.wl4g.agentvault.sdk.model.Payee.ExecutionFailed(challenge);
+        }
+        event("agentvault.sdk.payee.executed", operation.runId(), verification.intent().id());
         SettledIncomingPayment payment =
-                transport.post(
-                        "/api/v1/payee/settle",
-                        new SettlePaymentRequest(
-                                settlement,
-                                verification.intent().id(),
-                                verification.verificationRef()),
-                        SettledIncomingPayment.class);
-        validateSettlementBinding(operation, verification, payment);
+                stages.run(
+                        "settle",
+                        operation,
+                        () -> {
+                            var value =
+                                    transport.post(
+                                            "/api/v1/payee/settle",
+                                            new SettlePaymentRequest(
+                                                    operation.settlementContext(),
+                                                    verification.intent().id(),
+                                                    verification.verificationRef()),
+                                            SettledIncomingPayment.class);
+                            validateSettlementBinding(operation, verification, value);
+                            return value;
+                        });
         event("agentvault.sdk.payee.settled", operation.runId(), payment.intent().id());
         return new Authorized(challenge, payment);
     }

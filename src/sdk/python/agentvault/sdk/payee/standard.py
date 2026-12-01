@@ -10,5 +10,5 @@ class StandardPayeeMiddleware:
     def __init__(self, core: PayeeMiddleware) -> None:
         self.core = core
 
-    def handle(self, operation: PayeeOperation) -> ProtectionOutcome:
-        return self.core.protect(operation)
+    def handle(self, operation: PayeeOperation, execute=None) -> ProtectionOutcome:
+        return self.core.protect(operation, execute)

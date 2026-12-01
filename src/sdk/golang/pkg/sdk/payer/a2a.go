@@ -39,6 +39,9 @@ func (m *PayerMiddleware) AuthorizeA2A(ctx context.Context, request model.PayerH
 	}
 	challenge.Headers["payment-protocol"] = adapter.Name()
 	challenge.Headers["content-type"] = challenge.ContentType
+	if expiry := header(response.Headers, "payment-expires-at"); expiry != "" {
+		challenge.Headers["payment-expires-at"] = expiry
+	}
 	return m.Authorize(ctx, request, model.PayerHTTPResponse{Status: 402, Headers: challenge.Headers, Body: challenge.Body}, operation)
 }
 
@@ -162,4 +165,29 @@ func (m *PayerMiddleware) A2AResponse(payment *model.AuthorizedPayment, request 
 		response.Headers[evidence.HeaderName] = evidence.HeaderValue
 	}
 	return response, nil
+}
+
+// ReportA2A preserves explicit payment failures without reporting a successful
+// settlement. The reservation remains subject to Vault reconciliation.
+func (m *PayerMiddleware) ReportA2A(ctx context.Context, operation model.PayerRequestContext, payment *model.AuthorizedPayment, request []byte, response model.PayerHTTPResponse) error {
+	mapped, err := m.A2AResponse(payment, request, response)
+	if err != nil {
+		return err
+	}
+	var message map[string]any
+	if err := json.Unmarshal(response.Body, &message); err == nil && payment != nil {
+		result, _ := message["result"].(map[string]any)
+		status, _ := result["status"].(map[string]any)
+		detail, _ := status["message"].(map[string]any)
+		meta, _ := detail["metadata"].(map[string]any)
+		if message["error"] != nil || (status["state"] != "submitted" && status["state"] != "working" && status["state"] != "completed") || meta["x402.payment.status"] == "payment-failed" {
+			for _, name := range m.protocols.MerchantEvidenceHeaderNames() {
+				if header(response.Headers, name) != "" {
+					return errors.New("A2A failure conflicts with HTTP receipt")
+				}
+			}
+			return nil
+		}
+	}
+	return m.Report(ctx, operation, payment, mapped)
 }

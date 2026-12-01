@@ -17,3 +17,6 @@
 *.db-wal
 
 use-cases/*/reports/
+
+# Local upstream references
+/.agents/references/

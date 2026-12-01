@@ -15,7 +15,7 @@ fn operation_metadata_drives_only_declared_paid_tool_calls() {
         "method": "tools/call",
         "params": {"_meta": {"agentvault": {
             "runId": "run-rust-1",
-            "paid": true, "failAfterSettlement": false
+            "paid": true, "failAfterVerification": false
         }}}
     });
     let operation = MCPOperation::from_message(&message).expect("operation metadata");

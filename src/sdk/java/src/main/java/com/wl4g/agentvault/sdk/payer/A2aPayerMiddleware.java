@@ -1,7 +1,6 @@
 package com.wl4g.agentvault.sdk.payer;
 
 import com.fasterxml.jackson.databind.JsonNode;
-
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Payer.*;
 import com.wl4g.agentvault.sdk.protocol.ProtocolRegistry;
@@ -77,6 +76,20 @@ public final class A2aPayerMiddleware {
         var message = A2a.response(raw, call.id());
         if (message.has("result")) call.bind(A2a.task(message));
         var selected = protocols.a2aEvidence(message, core.config().maxChallengeBytes());
+        if (selected == null
+                && (message.has("error")
+                        || !java.util.List.of("submitted", "working", "completed")
+                                .contains(message.at("/result/status/state").asText())
+                        || "payment-failed"
+                                .equals(
+                                        message.at(
+                                                        "/result/status/message/metadata/x402.payment.status")
+                                                .asText()))) {
+            if (protocols.merchantEvidenceHeaderNames().stream()
+                    .anyMatch(name -> PayerMiddleware.header(headers, name) != null))
+                throw new IllegalArgumentException("A2A failure conflicts with HTTP receipt");
+            return;
+        }
         if (selected == null || !selected.protocol().equals(payment.credential().protocol()))
             throw new IllegalArgumentException(
                     "matching A2A receipt missing; payment remains pending");

@@ -133,6 +133,7 @@ struct MockState {
     ledger: Vec<PaymentLedgerEntry>,
     events: Vec<PaymentEvent>,
     settlement_failures_remaining: u32,
+    lose_lease_on_renew: bool,
 }
 
 #[derive(Default)]
@@ -266,10 +267,13 @@ impl IIntentRepository for MockRepository {
 
     async fn renew_reconciliation_lease(&self, intent_id: &str, owner: &str, lease_until: i64) -> Result<()> {
         let mut state = self.state.lock().unwrap();
+        if state.lose_lease_on_renew {
+            state.lease_owner = Some("another-worker".to_owned());
+        }
         if state.intent.as_ref().is_none_or(|intent| intent.id != intent_id)
             || state.lease_owner.as_deref() != Some(owner)
         {
-            return Err(Error::Storage("lease ownership conflict".to_owned()));
+            return Err(Error::ReconciliationLeaseLost);
         }
         state.lease_until = Some(lease_until);
         Ok(())
@@ -280,7 +284,7 @@ impl IIntentRepository for MockRepository {
         if state.intent.as_ref().is_none_or(|intent| intent.id != intent_id)
             || state.lease_owner.as_deref() != Some(owner)
         {
-            return Err(Error::Storage("lease ownership conflict".to_owned()));
+            return Err(Error::ReconciliationLeaseLost);
         }
         let last_claim_at = state.last_claim_at.unwrap();
         let intent = state.intent.as_mut().unwrap();
@@ -661,6 +665,63 @@ async fn durable_lease_and_due_time_prevent_duplicate_claims() {
     assert_eq!(worker_b.run_once().await.unwrap().claimed, 0);
     release.notify_one();
     assert_eq!(first_run.await.unwrap().unwrap().claimed, 1);
+}
+
+#[tokio::test]
+async fn lost_lease_before_lookup_skips_without_using_evidence() {
+    let storage = Arc::new(MockRepository::default());
+    {
+        let mut state = storage.state.lock().unwrap();
+        state.intent = Some(intent(PaymentStatus::PendingSettlement));
+        state.lose_lease_on_renew = true;
+    }
+    let evidence = Arc::new(MockEvidence {
+        outcomes: Mutex::new(VecDeque::from([Ok(ReconciliationEvidence::Pending)])),
+    });
+    let clock = Arc::new(FixedClock(AtomicI64::new(100)));
+    let worker = job(storage.clone(), evidence.clone(), clock, "worker-a");
+    let run = worker.run_once().await.unwrap();
+    assert_eq!((run.claimed, run.skipped), (1, 1));
+    assert_eq!(evidence.outcomes.lock().unwrap().len(), 1);
+    let state = storage.state.lock().unwrap();
+    assert_eq!(state.lease_owner.as_deref(), Some("another-worker"));
+    assert_eq!(state.commits, 0);
+    assert!(state.releases.is_empty() && state.ledger.is_empty());
+}
+
+#[tokio::test]
+async fn foreground_settlement_during_lookup_preserves_terminal_state() {
+    let storage = Arc::new(MockRepository::default());
+    storage.state.lock().unwrap().intent = Some(intent(PaymentStatus::PendingSettlement));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let evidence = Arc::new(BlockingEvidence {
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let clock = Arc::new(FixedClock(AtomicI64::new(100)));
+    let worker = job(storage.clone(), evidence, clock, "worker-a");
+    let pending = tokio::spawn(async move { worker.run_once().await });
+    entered.notified().await;
+    let settled = {
+        let mut state = storage.state.lock().unwrap();
+        let current = state.intent.as_mut().unwrap();
+        current.status = PaymentStatus::Settled;
+        current.reservation_status = ReservationStatus::Consumed;
+        current.settled_amount = current.amount;
+        current.next_reconcile_at = None;
+        let settled = current.clone();
+        state.lease_owner = None;
+        state.lease_until = None;
+        settled
+    };
+    release.notify_one();
+    let run = pending.await.unwrap().unwrap();
+    assert_eq!((run.claimed, run.skipped), (1, 1));
+    let state = storage.state.lock().unwrap();
+    assert_eq!(state.intent.as_ref(), Some(&settled));
+    assert_eq!(state.commits, 0);
+    assert!(state.releases.is_empty() && state.ledger.is_empty());
 }
 
 #[tokio::test]

@@ -83,8 +83,8 @@ func TestStdHttpMiddlewareCompletesOfficialMCPFlows(t *testing.T) {
 				if request.Header.Get("Authorization") != "Bearer application-token" {
 					t.Fatal("application Bearer authorization was not preserved")
 				}
-				if payment, ok := PaymentFromRequest(request); !ok || payment.Intent.ID != "intent-1" {
-					t.Fatalf("trusted settlement was not attached to request: %#v", payment)
+				if payment, ok := (StdHttpMiddleware{}).VerificationFromRequest(request); !ok || payment.Intent.ID != "intent-1" {
+					t.Fatalf("trusted verification was not attached to request: %#v", payment)
 				}
 				var forwarded map[string]any
 				if err := json.NewDecoder(request.Body).Decode(&forwarded); err != nil {
@@ -293,6 +293,7 @@ func newMCPPayeeCore(
 	protocolName string,
 	entry map[string]any,
 	verificationValid bool,
+	settlementFault ...func() error,
 ) (*PayeeMiddleware, *[]string, *[]string) {
 	t.Helper()
 	challengePayload := map[string]any{}
@@ -337,6 +338,11 @@ func newMCPPayeeCore(
 			}
 			return payeeJSONResponse(t, response), nil
 		case "/api/v1/payee/settle":
+			if len(settlementFault) > 0 {
+				if err := settlementFault[0](); err != nil {
+					return transport.TransportResponse{}, err
+				}
+			}
 			requestHash := requestHashes[len(requestHashes)-1]
 			intent := payeeIntent(protocolName, requestHash, "settled", "1000")
 			return payeeJSONResponse(t, map[string]any{
@@ -393,4 +399,36 @@ func readPayeeMCPFixture(t *testing.T) map[string]any {
 		t.Fatal(err)
 	}
 	return fixture
+}
+
+func TestStdHttpMiddlewareRejectsInvalidExecutionBeforeSettlement(t *testing.T) {
+	contract := readPayeeMCPFixture(t)["protocols"].(map[string]any)["x402"].(map[string]any)
+	for _, test := range []struct{ name, body, encoding string }{
+		{"missing version", `{"id":1,"result":{"content":[]}}`, ""},
+		{"ambiguous result", `{"jsonrpc":"2.0","id":1,"result":{"content":[]},"error":{"code":-32000,"message":"failed"}}`, ""},
+		{"trailing data", `{"jsonrpc":"2.0","id":1,"result":{"content":[]}} {}`, ""},
+		{"root evidence", `{"jsonrpc":"2.0","id":1,"result":{"content":[]},"_meta":{"x402/payment-response":{}}}`, ""},
+		{"encoded message", `{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`, "gzip"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			core, _, paths := newMCPPayeeCore(t, "x402", contract, true)
+			protected := core.Standard(NewStandardMCPToolRoute("/mcp", "marketpulse.realtime", "scenario", "price", "mcp://tool/marketpulse.realtime", "https://marketpulse.example")).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if test.encoding != "" {
+					w.Header().Set("Content-Encoding", test.encoding)
+				}
+				_, _ = w.Write([]byte(test.body))
+			}))
+			response := httptest.NewRecorder()
+			protected.ServeHTTP(response, payeeMCPRequest(t, contract["credential_meta"].(map[string]any)))
+			if response.Code != 502 {
+				t.Fatalf("invalid execution was released: %d %s", response.Code, response.Body.String())
+			}
+			for _, path := range *paths {
+				if path == "/api/v1/payee/settle" {
+					t.Fatal("invalid execution triggered settlement")
+				}
+			}
+		})
+	}
 }

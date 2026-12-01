@@ -64,6 +64,6 @@ COPY --from=builder /build/agave/Cargo.lock /usr/share/doc/solana/Cargo.lock
 COPY --from=builder /runtime/spl-token-cli-Cargo.lock /usr/share/doc/solana/spl-token-cli/Cargo.lock
 ENV PATH="/opt/solana/solana-release/bin:${PATH}"
 RUN solana-test-validator --version && solana --version && solana-keygen --version && spl-token --version
-EXPOSE 8899 8900
+EXPOSE 8899 8900 9900
 ENTRYPOINT ["solana-test-validator"]
-CMD ["--rpc-port", "8899", "--faucet-port", "8900", "--ledger", "/tmp/solana-ledger"]
+CMD ["--rpc-port", "8899", "--faucet-port", "9900", "--ledger", "/tmp/solana-ledger"]

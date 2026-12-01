@@ -1,4 +1,7 @@
+use opentelemetry::trace::{FutureExt, Span, Status, TraceContextExt, Tracer};
+use opentelemetry::{global, Context, KeyValue};
 use std::collections::BTreeMap;
+use std::{future::Future, time::Instant};
 
 use serde_json::Value;
 
@@ -8,6 +11,104 @@ use crate::{
     ProtocolHttpResponse, ProtocolMcpMetadata, ProtocolMcpPaymentRequired, ProtocolRegistry, ResolvePriceRequest,
     Result, SettlePaymentRequest, SettledIncomingPayment, VaultTransport, VerifyPaymentRequest,
 };
+
+struct PaymentStage {
+    enabled: bool,
+    context: Context,
+    phase: &'static str,
+    protocol: String,
+    started: Instant,
+    outcome: &'static str,
+}
+impl PaymentStage {
+    fn new(phase: &'static str, operation: &PayeeOperation, enabled: bool) -> Self {
+        let context = if enabled {
+            let mut span = global::tracer("agentvault.sdk").start(format!("agentvault.sdk.payee.{phase}"));
+            span.set_attribute(KeyValue::new("run_id", operation.run_id.clone()));
+            span.set_attribute(KeyValue::new("phase", phase));
+            span.set_attribute(KeyValue::new("protocol", operation.protocol.clone()));
+            Context::current_with_span(span)
+        } else {
+            Context::current()
+        };
+        if enabled {
+            global::meter("agentvault.sdk")
+                .i64_up_down_counter("agentvault.sdk.payee.stage.active")
+                .with_unit("{operation}")
+                .build()
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("phase", phase),
+                        KeyValue::new("protocol", operation.protocol.clone()),
+                    ],
+                );
+        }
+        Self {
+            enabled,
+            context,
+            phase,
+            protocol: operation.protocol.clone(),
+            started: Instant::now(),
+            outcome: if phase == "settle" { "unknown" } else { "failure" },
+        }
+    }
+    fn complete(mut self, outcome: &'static str) {
+        self.outcome = outcome;
+    }
+    fn skip(phase: &'static str, operation: &PayeeOperation, enabled: bool) {
+        if enabled {
+            global::meter("agentvault.sdk")
+                .u64_counter("agentvault.sdk.payee.stage.operations")
+                .with_unit("{operation}")
+                .build()
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("phase", phase),
+                        KeyValue::new("protocol", operation.protocol.clone()),
+                        KeyValue::new("outcome", "skipped"),
+                    ],
+                );
+        }
+    }
+}
+impl Drop for PaymentStage {
+    fn drop(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        let base = [
+            KeyValue::new("phase", self.phase),
+            KeyValue::new("protocol", self.protocol.clone()),
+        ];
+        let labels = [base[0].clone(), base[1].clone(), KeyValue::new("outcome", self.outcome)];
+        let meter = global::meter("agentvault.sdk");
+        meter
+            .u64_counter("agentvault.sdk.payee.stage.operations")
+            .with_unit("{operation}")
+            .build()
+            .add(1, &labels);
+        meter
+            .f64_histogram("agentvault.sdk.payee.stage.duration")
+            .with_unit("s")
+            .build()
+            .record(self.started.elapsed().as_secs_f64(), &labels);
+        meter
+            .i64_up_down_counter("agentvault.sdk.payee.stage.active")
+            .with_unit("{operation}")
+            .build()
+            .add(-1, &base);
+        let span = self.context.span();
+        span.set_attribute(KeyValue::new("outcome", self.outcome));
+        span.set_status(if self.outcome == "success" {
+            Status::Ok
+        } else {
+            Status::error("payment stage failed")
+        });
+        span.end();
+    }
+}
 
 /// Transport-neutral payee workflow. HTTP framework adapters construct a
 /// [`PayeeOperation`], while this type owns challenge, verification, and
@@ -190,28 +291,60 @@ impl<T: VaultTransport> PayeeMiddleware<T> {
         Ok(challenge)
     }
 
-    pub async fn protect(&self, operation: &PayeeOperation) -> Result<ProtectionOutcome> {
-        self.protect_with_challenge(operation)
+    pub async fn protect<F, Fut>(&self, operation: &PayeeOperation, execute: F) -> Result<ProtectionOutcome>
+    where
+        F: FnOnce(PaymentVerification) -> Fut,
+        Fut: Future<Output = Result<bool>>,
+    {
+        self.protect_with_challenge(operation, execute)
             .await
             .map(|(outcome, _)| outcome)
             .map_err(PayeeProtectionError::into_sdk)
     }
 
-    pub(crate) async fn protect_with_challenge(
+    pub(crate) async fn protect_with_challenge<F, Fut>(
         &self,
         operation: &PayeeOperation,
-    ) -> std::result::Result<(ProtectionOutcome, PaymentChallenge), PayeeProtectionError> {
-        tracing::info!(
-            event.name = "agentvault.sdk.payee.intercepted",
-            run.id = %operation.run_id,
-            scenario.id = %operation.scenario_id
+        execute: F,
+    ) -> std::result::Result<(ProtectionOutcome, PaymentChallenge), PayeeProtectionError>
+    where
+        F: FnOnce(PaymentVerification) -> Fut,
+        Fut: Future<Output = Result<bool>>,
+    {
+        if !self.config.telemetry_enabled {
+            return self.protect_flow(operation, execute).await;
+        }
+        let mut span = global::tracer("agentvault.sdk").start("agentvault.sdk.payee");
+        span.set_attribute(KeyValue::new("protocol", operation.protocol.clone()));
+        span.set_attribute(KeyValue::new("run_id", operation.run_id.clone()));
+        let context = Context::current_with_span(span);
+        let result = self
+            .protect_flow(operation, execute)
+            .with_context(context.clone())
+            .await;
+        context.span().set_status(
+            if matches!(result, Ok((ProtectionOutcome::ExecutionFailed { .. }, _))) || result.is_err() {
+                Status::error("payment workflow failed")
+            } else {
+                Status::Ok
+            },
         );
+        context.span().end();
+        result
+    }
+
+    pub(crate) async fn protect_flow<F, Fut>(
+        &self,
+        operation: &PayeeOperation,
+        execute: F,
+    ) -> std::result::Result<(ProtectionOutcome, PaymentChallenge), PayeeProtectionError>
+    where
+        F: FnOnce(PaymentVerification) -> Fut,
+        Fut: Future<Output = Result<bool>>,
+    {
+        tracing::info!(event.name="agentvault.sdk.payee.intercepted",run.id=%operation.run_id,scenario.id=%operation.scenario_id);
         let challenge = self.challenge(operation).await?;
-        tracing::info!(
-            event.name = "agentvault.sdk.payee.challenge_created",
-            run.id = %operation.run_id,
-            payment.challenge_hash = %challenge.challenge_hash
-        );
+        tracing::info!(event.name="agentvault.sdk.payee.challenge_created",run.id=%operation.run_id,payment.challenge_hash=%challenge.challenge_hash);
         let Some(payload) = operation.credential_payload.clone() else {
             return Ok((
                 ProtectionOutcome::PaymentRequired {
@@ -220,52 +353,91 @@ impl<T: VaultTransport> PayeeMiddleware<T> {
                 challenge,
             ));
         };
-        let verify_context = OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?;
-        let challenge_hash = challenge.challenge_hash.clone();
-        let verification = self
-            .verify_payment(&VerifyPaymentRequest {
-                context: verify_context,
-                challenge_hash: challenge.challenge_hash.clone(),
-                request_hash: operation.request_hash.clone(),
-                credential: PaymentCredential {
-                    protocol: operation.protocol.clone(),
-                    challenge_hash: challenge_hash.clone(),
-                    credential_hash: "untrusted".to_owned(),
-                    payload,
-                    http: None,
-                },
-            })
-            .await?;
-        if !verification.valid {
-            return Err(PayeeProtectionError::Rejected {
-                challenge: Box::new(challenge),
-                message: "AgentVault rejected the presented payment".to_owned(),
-            });
+        let stage = PaymentStage::new("verify", operation, self.config.telemetry_enabled);
+        let result: std::result::Result<PaymentVerification, PayeeProtectionError> = async {
+            let value = self
+                .verify_payment(&VerifyPaymentRequest {
+                    context: OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?,
+                    challenge_hash: challenge.challenge_hash.clone(),
+                    request_hash: operation.request_hash.clone(),
+                    credential: PaymentCredential {
+                        protocol: operation.protocol.clone(),
+                        challenge_hash: challenge.challenge_hash.clone(),
+                        credential_hash: "untrusted".into(),
+                        payload,
+                        http: None,
+                    },
+                })
+                .await?;
+            if !value.valid {
+                return Err(PayeeProtectionError::Rejected {
+                    challenge: Box::new(challenge.clone()),
+                    message: "AgentVault rejected the presented payment".into(),
+                });
+            }
+            if value.verification_ref.as_deref().is_none_or(str::is_empty) {
+                return Err(Error::Decode("valid verification omitted verification_ref".into()).into());
+            }
+            validate_verification_binding(operation, &challenge, &value)?;
+            Ok(value)
         }
-        let verification_ref = verification
-            .verification_ref
-            .clone()
-            .ok_or_else(|| Error::Decode("valid AgentVault verification omitted verification_ref".to_owned()))?;
-        validate_verification_binding(operation, &challenge, &verification)?;
-        tracing::info!(
-            event.name = "agentvault.sdk.payee.verified",
-            run.id = %operation.run_id,
-            payment.intent_id = %verification.intent.id
-        );
-        let settle_context = OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?;
-        let payment = self
-            .settle_payment(&SettlePaymentRequest {
-                context: settle_context,
-                intent_id: verification.intent.id.clone(),
-                verification_ref,
-            })
-            .await?;
-        validate_settlement_binding(operation, &verification, &payment)?;
-        tracing::info!(
-            event.name = "agentvault.sdk.payee.settled",
-            run.id = %operation.run_id,
-            payment.intent_id = %payment.intent.id
-        );
+        .with_context(stage.context.clone())
+        .await;
+        stage.complete(match &result {
+            Ok(_) => "success",
+            Err(PayeeProtectionError::Rejected { .. }) => "rejected",
+            Err(_) => "failure",
+        });
+        let verification = match result {
+            Ok(value) => value,
+            Err(error) => {
+                PaymentStage::skip("execute", operation, self.config.telemetry_enabled);
+                PaymentStage::skip("settle", operation, self.config.telemetry_enabled);
+                return Err(error);
+            }
+        };
+        tracing::info!(event.name="agentvault.sdk.payee.verified",run.id=%operation.run_id,payment.intent_id=%verification.intent.id);
+        let stage = PaymentStage::new("execute", operation, self.config.telemetry_enabled);
+        let result = execute(verification.clone()).with_context(stage.context.clone()).await;
+        stage.complete(if matches!(result, Ok(true)) {
+            "success"
+        } else {
+            "failure"
+        });
+        let accepted = match result {
+            Ok(value) => value,
+            Err(_error) => {
+                PaymentStage::skip("settle", operation, self.config.telemetry_enabled);
+                return Err(Error::Transport("business execution failed".into()).into());
+            }
+        };
+        if !accepted {
+            PaymentStage::skip("settle", operation, self.config.telemetry_enabled);
+            return Ok((
+                ProtectionOutcome::ExecutionFailed {
+                    challenge: Box::new(challenge.clone()),
+                },
+                challenge,
+            ));
+        }
+        tracing::info!(event.name="agentvault.sdk.payee.executed",run.id=%operation.run_id,payment.intent_id=%verification.intent.id);
+        let stage = PaymentStage::new("settle", operation, self.config.telemetry_enabled);
+        let result: Result<SettledIncomingPayment> = async {
+            let value = self
+                .settle_payment(&SettlePaymentRequest {
+                    context: OperationContext::new(operation.scenario_id.clone(), operation.run_id.clone())?,
+                    intent_id: verification.intent.id.clone(),
+                    verification_ref: verification.verification_ref.clone().unwrap_or_default(),
+                })
+                .await?;
+            validate_settlement_binding(operation, &verification, &value)?;
+            Ok(value)
+        }
+        .with_context(stage.context.clone())
+        .await;
+        stage.complete(if result.is_ok() { "success" } else { "unknown" });
+        let payment = result?;
+        tracing::info!(event.name="agentvault.sdk.payee.settled",run.id=%operation.run_id,payment.intent_id=%payment.intent.id);
         Ok((
             ProtectionOutcome::Authorized {
                 payment: Box::new(payment),

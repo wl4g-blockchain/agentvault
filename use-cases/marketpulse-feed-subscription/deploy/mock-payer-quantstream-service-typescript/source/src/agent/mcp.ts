@@ -21,7 +21,7 @@ export interface ToolResult {
 interface PaymentMetadata {
   runId: string;
   paid: boolean;
-  failAfterSettlement: boolean;
+  failAfterVerification: boolean;
 }
 
 /** MCPHelper owns one official MCP client and its two discovered remote tools. */
@@ -103,21 +103,21 @@ export class MCPHelper {
 
   realtimeNews(
     runId: string,
-    failAfterSettlement = false,
+    failAfterVerification = false,
   ): Promise<ToolResult> {
-    return this.call(REALTIME_TOOL, runId, failAfterSettlement);
+    return this.call(REALTIME_TOOL, runId, failAfterVerification);
   }
 
   private async call(
     tool: string,
     runId: string,
-    failAfterSettlement: boolean,
+    failAfterVerification: boolean,
   ): Promise<ToolResult> {
     if (
       tool === REALTIME_TOOL &&
       process.env.MARKETPULSE_MESSAGE_PROTOCOL === "a2a"
     )
-      return this.a2a(runId, failAfterSettlement);
+      return this.a2a(runId, failAfterVerification);
     if (!this.tools.has(tool))
       throw new Error(
         `MarketPulse MCP tool ${JSON.stringify(tool)} is not registered`,
@@ -125,7 +125,7 @@ export class MCPHelper {
     const metadata: PaymentMetadata = {
       runId,
       paid: tool === REALTIME_TOOL,
-      failAfterSettlement,
+      failAfterVerification,
     };
     const result = await this.client.callTool({
       name: tool,
@@ -148,7 +148,7 @@ export class MCPHelper {
   }
   private async a2a(
     runId: string,
-    failAfterSettlement: boolean,
+    failAfterVerification: boolean,
   ): Promise<ToolResult> {
     const url =
       process.env.MARKETPULSE_A2A_URL ??
@@ -156,7 +156,8 @@ export class MCPHelper {
     const headers: Record<string, string> = {
       "content-type": "application/json",
     };
-    if (failAfterSettlement) headers["x-e2e-fail-after-settlement"] = "once";
+    if (failAfterVerification)
+      headers["x-e2e-fail-after-verification"] = "once";
     const response = await this.payer.request(
       url,
       {
@@ -217,8 +218,8 @@ function mcpFetch(
     if (!metadata) return payer.request(source);
     const headers = new Headers(source.headers);
     headers.set("x-run-id", metadata.runId);
-    if (metadata.failAfterSettlement)
-      headers.set("x-e2e-fail-after-settlement", "once");
+    if (metadata.failAfterVerification)
+      headers.set("x-e2e-fail-after-verification", "once");
     const operation = metadata.paid
       ? new PayerRequestContext(metadata.runId)
       : undefined;
@@ -256,7 +257,7 @@ async function paymentMetadata(
   if (
     typeof candidate.runId !== "string" ||
     typeof candidate.paid !== "boolean" ||
-    typeof candidate.failAfterSettlement !== "boolean"
+    typeof candidate.failAfterVerification !== "boolean"
   )
     return undefined;
   return candidate as unknown as PaymentMetadata;

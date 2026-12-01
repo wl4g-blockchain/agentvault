@@ -10,7 +10,7 @@ image:
 command: ["solana-test-validator"]
 args:
   - "--rpc-port=8899"
-  - "--faucet-port=8900"
+  - "--faucet-port=9900"
   - "--ledger=/tmp/solana-ledger"
   - "--reset"
 env: {}
@@ -19,7 +19,8 @@ secret:
   env: {}
 ports:
   - { name: rpc, containerPort: 8899, servicePort: 8899 }
-  - { name: faucet, containerPort: 8900, servicePort: 8900 }
+  - { name: pubsub, containerPort: 8900, servicePort: 8900 }
+  - { name: faucet, containerPort: 9900, servicePort: 9900 }
 service:
   enabled: true
 probe:

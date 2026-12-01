@@ -320,7 +320,7 @@ class E2ES32DeliveryRecoveryVerifier:
         with sqlite3.connect(f"file:{market_path}?mode=ro", uri=True) as market:
             deliveries = market.execute(
                 "SELECT run_id,intent_id,status,response_json,failure_injections FROM mcp_delivery "
-                "WHERE status='delivered' ORDER BY updated_at,run_id"
+                "WHERE status='prepared' ORDER BY updated_at,run_id"
             ).fetchall()
         if len(deliveries) != 2:
             raise RuntimeError(
@@ -333,10 +333,10 @@ class E2ES32DeliveryRecoveryVerifier:
             delivery = delivered_by_intent.get(inbound_intent)
             if delivery is None:
                 raise RuntimeError(
-                    "MarketPulse did not durably bind settlement to delivery"
+                    "MarketPulse did not durably bind verification to execution"
                 )
             delivery_run_id, _, status, response_raw, failure_injections = delivery
-            if status != "delivered" or delivery_run_id != run_id:
+            if status != "prepared" or delivery_run_id != run_id:
                 raise RuntimeError(
                     "MarketPulse delivery run does not match the workflow run"
                 )
@@ -354,7 +354,7 @@ class E2ES32DeliveryRecoveryVerifier:
             expected_injections = 1 if run_index == 0 else 0
             if failure_injections != expected_injections:
                 raise RuntimeError(
-                    "post-settlement recovery evidence is missing or attached to the wrong workflow run"
+                    "post-verification recovery evidence is missing or attached to the wrong workflow run"
                 )
 
         print(
@@ -367,8 +367,8 @@ class E2ES32DeliveryRecoveryVerifier:
                     "inbound_intent_ids": inbound_intents,
                     "free_deliveries": 2,
                     "paid_deliveries": 2,
-                    "merchant_delivery_status": "delivered",
-                    "post_settlement_failure_recoveries": 1,
+                    "merchant_delivery_status": "prepared",
+                    "post_verification_failure_recoveries": 1,
                 },
                 separators=(",", ":"),
                 sort_keys=True,
@@ -380,19 +380,19 @@ class E2ES32DeliveryRecoveryVerifier:
         runtime = Infra.session(context)
         audit = runtime._audit(context.payer_language, context.payee_language)
         if (
-            audit.get("post_settlement_failure_recoveries") != 1
+            audit.get("post_verification_failure_recoveries") != 1
             or audit.get("paid_deliveries") != 2
             or audit.get("free_deliveries") != 2
         ):
             raise RuntimeError(
-                "delivery recovery requires two purchases and exactly one post-settlement business failure"
+                "delivery recovery requires two purchases and exactly one post-verification business failure"
             )
         if audit != context.require("purchase")["evidence"].audit:
             raise RuntimeError("delivery records changed after purchase verification")
         return Infra.api_evidence(
             context,
             [
-                "one post-settlement delivery failure",
+                "one post-verification delivery failure",
                 "same run resumes delivery",
                 "exactly two paid and two free deliveries",
                 "business SQLite agrees with settled intents",

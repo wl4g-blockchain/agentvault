@@ -153,9 +153,7 @@ impl $repository {
                                 BaseRepository::storage_error("update payment reconciliation lease", error)
                             })?;
                             if result.rows_affected() != 1 {
-                                return Err(crate::Error::conflict(
-                                    "payment reconciliation lease is not held by this owner",
-                                ));
+                                return Err(crate::Error::ReconciliationLeaseLost);
                             }
                             Ok(())
                         })

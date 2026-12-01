@@ -52,15 +52,15 @@ The values file separates these ownership boundaries:
   Kubernetes resources, and an optional native `agentvault.yaml` override.
 - `authguard`: the unmodified AuthGuard dependency values contract; the
   dependency supplies the authentication/authorization middleware.
-- `postgres`, `redis`, `jaeger`: default-on middleware dependencies, sourced
-  from `deploy/helm/<name>`. These charts use the Helm release namespace and
-  are also reused directly by MarketPulse E2E with case-specific overrides.
+- `postgres`, `redis`, `jaeger`: default-on dependencies sourced from unmodified
+  official archives in `deploy/helm/agentvault/charts/`. PostgreSQL uses the
+  `postgres` dependency alias. MarketPulse reuses the same archives with E2E overrides.
 
 An empty cluster receives independent AgentVault PostgreSQL, Redis and Jaeger
 services. PostgreSQL uses a persistent PVC by default. Supply `POSTGRES_PASSWORD`
 and `REDIS_PASSWORD` in the pre-created `agentvault-secrets` Secret, and use those
 same passwords in the runtime URL keys. Default connection hosts are
-`<release>-postgres:5432`, `<release>-redis:6379` and `<release>-jaeger:4317`.
+`<release>-postgres:5432`, `<release>-redis-master:6379` and `<release>-jaeger:4317`.
 AuthGuard keeps its own database/cache dependencies and Secret.
 
 For existing middleware, set `postgres.enabled=false`, `redis.enabled=false`
@@ -183,3 +183,21 @@ gate because it is a non-authoritative acceleration layer.
 Independent role releases expose their own HTTP routes and use the same shared
 configuration and SQL providers. The payee process does not load wallet custody
 keys; each role's reconciliation worker leases only its own payment direction.
+
+
+Middleware archives are vendored directly into `deploy/helm/agentvault/charts/`:
+PostgreSQL 15.5.38 (PostgreSQL 16), Redis 23.1.3 (Redis 8.2.1), and the official
+Jaeger project chart 4.20.0 (Jaeger 2.23.0). `Chart.yaml` pins their upstream
+repositories and `Chart.lock` pins resolution. The AuthGuard OCI archive remains
+an independent dependency. There are no sibling middleware charts or symlinked
+chart directories. Pass the upstream values contracts through the corresponding
+subtrees; Redis runs standalone and Jaeger uses a bounded in-memory trace store.
+
+Bootstrap `agentvault-secrets` before installation. PostgreSQL uses
+`POSTGRES_PASSWORD` for its admin/user secret keys; Redis uses `REDIS_PASSWORD`.
+The archived PostgreSQL/Redis images are pinned under the publisher's
+`bitnamilegacy` namespace. The PostgreSQL major version stays at 16. Existing
+installations must review Bitnami's container UID and volume layout before a
+Helm upgrade; this chart does not migrate a database volume. Redis is a cache
+with persistence disabled by default. Jaeger 2 uses native `userconfig` values,
+with OTLP gRPC/HTTP on 4317/4318 and query HTTP on 16686.

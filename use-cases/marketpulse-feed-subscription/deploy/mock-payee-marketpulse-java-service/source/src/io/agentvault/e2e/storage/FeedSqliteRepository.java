@@ -51,19 +51,51 @@ public final class FeedSqliteRepository implements AutoCloseable, TaskStore {
                 statement.execute("PRAGMA synchronous=FULL");
                 statement.executeUpdate("CREATE TABLE IF NOT EXISTS a2a_task(id TEXT PRIMARY KEY,task_json TEXT NOT NULL)");
                 statement.executeUpdate("""
-                    CREATE TABLE IF NOT EXISTS feed_item(
-                      id TEXT PRIMARY KEY,observed_at TEXT NOT NULL,author TEXT NOT NULL,role TEXT NOT NULL,topic TEXT NOT NULL,
-                      symbols_json TEXT NOT NULL,headline TEXT NOT NULL,source TEXT NOT NULL,sentiment_bps INTEGER NOT NULL,
-                      access_tier TEXT NOT NULL CHECK(access_tier IN ('yesterday','realtime')))""");
+                        CREATE TABLE IF NOT EXISTS feed_item(
+                          id TEXT PRIMARY KEY,observed_at TEXT NOT NULL,author TEXT NOT NULL,role TEXT NOT NULL,topic TEXT NOT NULL,
+                          symbols_json TEXT NOT NULL,headline TEXT NOT NULL,source TEXT NOT NULL,sentiment_bps INTEGER NOT NULL,
+                          access_tier TEXT NOT NULL CHECK(access_tier IN ('yesterday','realtime')))
+                        """);
                 statement.executeUpdate("""
-                    CREATE TABLE IF NOT EXISTS mcp_delivery(
-                      run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT NOT NULL,settlement_json TEXT NOT NULL,
-                      response_json TEXT,status TEXT NOT NULL CHECK(status IN ('settled','delivered')),
-                      failure_injections INTEGER NOT NULL DEFAULT 0 CHECK(failure_injections IN (0,1)),updated_at INTEGER NOT NULL)""");
+                        CREATE TABLE IF NOT EXISTS mcp_delivery(
+                          run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT NOT NULL,verification_json TEXT NOT NULL,
+                          response_json TEXT,status TEXT NOT NULL CHECK(status IN ('verified','prepared')),
+                          failure_injections INTEGER NOT NULL DEFAULT 0 CHECK(failure_injections IN (0,1)),updated_at INTEGER NOT NULL)
+                        """);
             }
+            migrateDeliveries();
             seed();
         } catch (SQLException error) {
             throw new IllegalStateException("initialize MarketPulse database", error);
+        }
+    }
+
+    private void migrateDeliveries() throws SQLException {
+        try (var statement = connection.createStatement();
+                var row = statement.executeQuery("SELECT sql FROM sqlite_master WHERE name='mcp_delivery'")) {
+            if (!row.next() || !row.getString(1).contains("settlement_json")) return;
+        }
+        connection.setAutoCommit(false);
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE mcp_delivery RENAME TO mcp_delivery_legacy");
+            statement.executeUpdate("""
+                    CREATE TABLE mcp_delivery(
+                      run_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,intent_id TEXT NOT NULL,verification_json TEXT NOT NULL,
+                      response_json TEXT,status TEXT NOT NULL CHECK(status IN ('verified','prepared')),
+                      failure_injections INTEGER NOT NULL DEFAULT 0 CHECK(failure_injections IN (0,1)),updated_at INTEGER NOT NULL)
+                    """);
+            statement.executeUpdate("""
+                    INSERT INTO mcp_delivery SELECT run_id,request_hash,intent_id,settlement_json,response_json,
+                      CASE status WHEN 'settled' THEN 'verified' ELSE 'prepared' END,failure_injections,updated_at
+                    FROM mcp_delivery_legacy
+                    """);
+            statement.executeUpdate("DROP TABLE mcp_delivery_legacy");
+            connection.commit();
+        } catch (SQLException error) {
+            connection.rollback();
+            throw error;
+        } finally {
+            connection.setAutoCommit(true);
         }
     }
 
@@ -141,7 +173,7 @@ public final class FeedSqliteRepository implements AutoCloseable, TaskStore {
             statement.setString(1, runId);
             try (var row = statement.executeQuery()) {
                 if (!row.next()) return new DeliveryState(null, null);
-                if (!requestHash.equals(row.getString(1)) || !("settled".equals(row.getString(4)) || "delivered".equals(row.getString(4)))) {
+                if (!requestHash.equals(row.getString(1)) || !("verified".equals(row.getString(4)) || "prepared".equals(row.getString(4)))) {
                     throw new IllegalStateException("MCP run_id conflicts with durable delivery");
                 }
                 String response = row.getString(3);
@@ -152,31 +184,31 @@ public final class FeedSqliteRepository implements AutoCloseable, TaskStore {
         }
     }
 
-    public synchronized void recordSettled(String runId, String requestHash, String intentId) {
+    public synchronized void recordVerified(String runId, String requestHash, String intentId) {
         try (var statement = connection.prepareStatement("""
-                INSERT INTO mcp_delivery(run_id,request_hash,intent_id,settlement_json,response_json,status,updated_at)
-                VALUES(?,?,?,?,NULL,'settled',?) ON CONFLICT(run_id) DO NOTHING""")) {
+                INSERT INTO mcp_delivery(run_id,request_hash,intent_id,verification_json,response_json,status,updated_at)
+                VALUES(?,?,?,?,NULL,'verified',?) ON CONFLICT(run_id) DO NOTHING""")) {
             statement.setString(1, runId); statement.setString(2, requestHash); statement.setString(3, intentId);
             statement.setString(4, encode(java.util.Map.of("intentId", intentId, "runId", runId)));
             statement.setLong(5, Instant.now().getEpochSecond()); statement.executeUpdate();
             if (!intentId.equals(delivery(runId, requestHash).intentId())) {
-                throw new IllegalStateException("MCP run_id is already bound to another settlement");
+                throw new IllegalStateException("MCP run_id is already bound to another verification");
             }
         } catch (SQLException error) {
-            throw new IllegalStateException("record MCP settlement", error);
+            throw new IllegalStateException("record MCP verification", error);
         }
     }
 
-    public synchronized void recordDelivered(String runId, String requestHash, String response) {
-        if (update("UPDATE mcp_delivery SET response_json=?,status='delivered',updated_at=? "
-                + "WHERE run_id=? AND request_hash=? AND status='settled'", response, runId, requestHash) != 1) {
-            throw new IllegalStateException("MCP delivery was not in settled state");
+    public synchronized void recordPrepared(String runId, String requestHash, String response) {
+        if (update("UPDATE mcp_delivery SET response_json=?,status='prepared',updated_at=? "
+                + "WHERE run_id=? AND request_hash=? AND status='verified'", response, runId, requestHash) != 1) {
+            throw new IllegalStateException("MCP delivery was not in verified state");
         }
     }
 
     public synchronized boolean recordFailure(String runId, String requestHash) {
         return update("UPDATE mcp_delivery SET response_json=response_json,failure_injections=1,updated_at=? "
-                + "WHERE run_id=? AND request_hash=? AND status='settled' AND failure_injections=0",
+                + "WHERE run_id=? AND request_hash=? AND status='verified' AND failure_injections=0",
                 null, runId, requestHash) == 1;
     }
 

@@ -6,17 +6,18 @@ version: 0.1.0
 appVersion: "0.1.0"
 keywords: [agent, payment, x402, mpp, wallet]
 dependencies:
-  - name: postgres
-    version: 0.1.0
-    repository: file://../postgres
+  - name: postgresql
+    alias: postgres
+    version: 15.5.38
+    repository: https://charts.bitnami.com/bitnami
     condition: postgres.enabled
   - name: redis
-    version: 0.1.0
-    repository: file://../redis
+    version: 23.1.3
+    repository: oci://registry-1.docker.io/bitnamicharts
     condition: redis.enabled
   - name: jaeger
-    version: 0.1.0
-    repository: file://../jaeger
+    version: 4.20.0
+    repository: https://jaegertracing.github.io/helm-charts
     condition: jaeger.enabled
   - name: authguard
     version: 1.0.1

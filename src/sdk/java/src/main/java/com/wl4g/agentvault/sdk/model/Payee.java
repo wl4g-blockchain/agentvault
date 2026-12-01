@@ -9,6 +9,7 @@ import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Base.PaymentCredential;
 import com.wl4g.agentvault.sdk.model.Base.PaymentIntent;
 import com.wl4g.agentvault.sdk.model.Base.PaymentReceipt;
+
 import java.util.List;
 
 public final class Payee {
@@ -44,8 +45,10 @@ public final class Payee {
             String requestHash,
             JsonNode credentialPayload) {
         public PayeeOperation {
-            for (String value : new String[]{scenarioId, runId, priceId, resource,
-                    origin, protocol, requestHash}) {
+            for (String value :
+                    new String[] {
+                        scenarioId, runId, priceId, resource, origin, protocol, requestHash
+                    }) {
                 if (value == null || value.isBlank()) {
                     throw new IllegalArgumentException("payee operation fields cannot be blank");
                 }
@@ -71,8 +74,14 @@ public final class Payee {
             String protocol,
             @JsonProperty("request_hash") String requestHash) {
         public CreateChallengeRequest(OperationContext context, PayeeOperation operation) {
-            this(context.scenarioId(), context.runId(), operation.priceId(),
-                    operation.resource(), operation.origin(), operation.protocol(), operation.requestHash());
+            this(
+                    context.scenarioId(),
+                    context.runId(),
+                    operation.priceId(),
+                    operation.resource(),
+                    operation.origin(),
+                    operation.protocol(),
+                    operation.requestHash());
         }
     }
 
@@ -82,8 +91,11 @@ public final class Payee {
             @JsonProperty("challenge_hash") String challengeHash,
             @JsonProperty("request_hash") String requestHash,
             PaymentCredential credential) {
-        public VerifyPaymentRequest(OperationContext context, String challengeHash, String requestHash,
-                                    PaymentCredential credential) {
+        public VerifyPaymentRequest(
+                OperationContext context,
+                String challengeHash,
+                String requestHash,
+                PaymentCredential credential) {
             this(context.scenarioId(), context.runId(), challengeHash, requestHash, credential);
         }
     }
@@ -105,9 +117,7 @@ public final class Payee {
         }
     }
 
-    public record SettledIncomingPayment(
-            PaymentIntent intent,
-            PaymentReceipt receipt) {}
+    public record SettledIncomingPayment(PaymentIntent intent, PaymentReceipt receipt) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record HttpProtectionRequest(
@@ -126,9 +136,13 @@ public final class Payee {
             @JsonProperty("arguments_hash") String argumentsHash,
             PaymentCredential credential) {}
 
-    public sealed interface ProtectionOutcome permits PaymentRequired, Authorized {}
+    public sealed interface ProtectionOutcome
+            permits PaymentRequired, ExecutionFailed, Authorized {}
+
     public record PaymentRequired(PaymentChallenge challenge) implements ProtectionOutcome {}
-    public record Authorized(
-            PaymentChallenge challenge,
-            SettledIncomingPayment payment) implements ProtectionOutcome {}
+
+    public record ExecutionFailed(PaymentChallenge challenge) implements ProtectionOutcome {}
+
+    public record Authorized(PaymentChallenge challenge, SettledIncomingPayment payment)
+            implements ProtectionOutcome {}
 }

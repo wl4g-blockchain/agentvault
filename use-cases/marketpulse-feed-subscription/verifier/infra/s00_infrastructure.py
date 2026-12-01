@@ -25,7 +25,7 @@ from util.process import E2EProcessHelper
 from verifier.context import (
     LANGUAGES,
     PAYER_IDENTITIES,
-    ConsoleResourceFixture,
+    ConsoleResourceSetup,
     E2EDeployer,
     VerificationContext,
     create_deployer,
@@ -347,13 +347,24 @@ class E2ES00InfrastructureVerifier:
                 timeout=timeout,
             )
 
-        @staticmethod
-        def _shared_overrides_for_chart(chart: Path) -> tuple[Path, ...]:
+        def _shared_overrides_for_chart(self, chart: Path) -> tuple[Path, ...]:
             if chart.resolve() == AGENTVAULT_CHART.resolve():
                 return (AGENTVAULT_VALUES,)
-            component = chart.parent.name if chart.name == "helm" else chart.name
+            component = Project.chart_component(chart)
             if component in Project.PRODUCTION_MIDDLEWARE:
-                return (Project.AGENTVAULT_CONFIG / f"{component}-values.yaml",)
+                values = yaml.safe_load((AGENTVAULT_CHART / "values.yaml").read_text())[
+                    component
+                ]
+                native = (
+                    self.context.report_root
+                    / "runtime"
+                    / f"{component}-native-values.yaml"
+                )
+                native.parent.mkdir(parents=True, exist_ok=True)
+                temporary = native.with_name(native.name + f".{os.getpid()}.tmp")
+                temporary.write_text(yaml.safe_dump(values, sort_keys=False))
+                temporary.replace(native)
+                return (native, Project.AGENTVAULT_CONFIG / f"{component}-values.yaml")
             if component.startswith("mock-payee-marketpulse-"):
                 return (MARKETPULSE_SHARED_VALUES,)
             if component.startswith("mock-payer-quantstream-service-"):
@@ -363,12 +374,25 @@ class E2ES00InfrastructureVerifier:
         def _chart_image_flags(
             self, chart: Path, values: Iterable[Path] = ()
         ) -> list[str]:
-            name = chart.parent.name if chart.name == "helm" else chart.name
+            name = Project.chart_component(chart)
             key = E2EImagesDefinitions.COMPONENT_KEYS[name]
-            prefix = "agentvault.backend.image" if key == "agentvault" else "image"
+            if name in Project.PRODUCTION_MIDDLEWARE:
+                key += "-helm"
+            prefix = (
+                "agentvault.backend.image"
+                if key == "agentvault"
+                else "jaeger.image"
+                if name == "jaeger"
+                else "image"
+            )
             selected = E2EImagesDefinitions.helm_values(
                 E2EImagesDefinitions.reference(key, self.environment), prefix
             )
+            if name in Project.PRODUCTION_MIDDLEWARE:
+                reference = selected[f"{prefix}.repository"]
+                registry, repository = reference.split("/", 1)
+                selected[f"{prefix}.registry"] = registry
+                selected[f"{prefix}.repository"] = repository
             for source in (chart / "values.yaml", *values):
                 if source.is_file():
                     selected.update(
@@ -404,7 +428,10 @@ class E2ES00InfrastructureVerifier:
 
         @staticmethod
         def _chart_name(chart: Path) -> str:
-            metadata = (chart / "Chart.yaml").read_text(encoding="utf-8")
+            component = Project.chart_component(chart)
+            if component in Project.PRODUCTION_MIDDLEWARE:
+                return component
+            metadata = Project.chart_text(chart, "Chart.yaml")
             match = re.search(r"(?m)^name: ([a-z0-9-]+)$", metadata)
             if match is None:
                 raise RuntimeError(
@@ -615,12 +642,10 @@ class E2ES00InfrastructureVerifier:
                 payload = json.loads(output)
             except json.JSONDecodeError as error:
                 raise RuntimeError(
-                    f"Solana fixture command returned invalid JSON: {output[-2048:]}"
+                    f"Solana setup command returned invalid JSON: {output[-2048:]}"
                 ) from error
             if not isinstance(payload, dict):
-                raise RuntimeError(
-                    "Solana fixture command did not return a JSON object"
-                )
+                raise RuntimeError("Solana setup command did not return a JSON object")
             return payload
 
         def _wait_solana_token_balance(
@@ -656,12 +681,20 @@ class E2ES00InfrastructureVerifier:
             return int(value, 16)
 
         def _target_budget(self) -> None:
-            target = Project.REPOSITORY_ROOT / "target"
+            target = Path(
+                self.environment.get("CARGO_TARGET_DIR") or "target"
+            ).expanduser()
+            if not target.is_absolute():
+                target = Project.REPOSITORY_ROOT / target
             if not target.exists():
                 return
             output = self._run(["du", "-sm", str(target)], 30)
             if int(output.split()[0]) > 20_480:
-                self._run(["cargo", "clean"], 900, Project.REPOSITORY_ROOT)
+                self._run(
+                    ["cargo", "clean", "--target-dir", str(target)],
+                    900,
+                    Project.REPOSITORY_ROOT,
+                )
 
         def _facilitator_capabilities(self) -> str:
             status, _, raw = self._http(self._url("E2E_FACILITATOR_PORT", "/supported"))
@@ -773,14 +806,7 @@ class E2ES00InfrastructureVerifier:
                 Project.PRODUCTION_MIDDLEWARE
             )
             compose_components = {path.parent.name for path in compose_files}
-            chart_components = {
-                "agentvault"
-                if path.resolve() == AGENTVAULT_CHART.resolve()
-                else path.parent.name
-                if path.name == "helm"
-                else path.name
-                for path in charts
-            }
+            chart_components = {Project.chart_component(path) for path in charts}
             if compose_components != expected or chart_components != set(
                 Project.DEPLOY_COMPONENTS
             ):
@@ -893,7 +919,7 @@ class E2ES00InfrastructureVerifier:
             self._wait_rpc(self._url("E2E_ANVIL_PORT"), "eth_chainId", "0x7a69", 60)
             if include_solana:
                 self._wait_rpc(self._url("E2E_SOLANA_RPC_PORT"), "getHealth", "ok", 90)
-            self._compose(("infra", role), "up", "--no-deps", "evm-fixture")
+            self._compose(("infra", role), "up", "--no-deps", "evm-setup")
             if role == "payee":
                 self._wait_http(self._url("E2E_FACILITATOR_PORT", "/health"), 60)
 
@@ -939,7 +965,7 @@ class E2ES00InfrastructureVerifier:
             self, executable: str, *arguments: str, timeout: float = 60
         ) -> str:
             if executable not in {"solana", "solana-keygen", "spl-token"}:
-                raise RuntimeError(f"unsupported Solana fixture command: {executable}")
+                raise RuntimeError(f"unsupported Solana setup command: {executable}")
             output = self._compose(
                 ("payer",),
                 "exec",
@@ -967,9 +993,7 @@ class E2ES00InfrastructureVerifier:
             try:
                 keypair = json.loads(output)
             except json.JSONDecodeError as error:
-                raise RuntimeError(
-                    "Solana fixture keypair is not valid JSON"
-                ) from error
+                raise RuntimeError("Solana setup keypair is not valid JSON") from error
             if (
                 not isinstance(keypair, list)
                 or len(keypair) != 64
@@ -982,7 +1006,7 @@ class E2ES00InfrastructureVerifier:
                 )
             ):
                 raise RuntimeError(
-                    "Solana fixture keypair has an invalid byte representation"
+                    "Solana setup keypair has an invalid byte representation"
                 )
             return json.dumps(keypair, separators=(",", ":"))
 
@@ -1026,19 +1050,29 @@ class E2ES00InfrastructureVerifier:
                 *targets,
             )
 
-        def _sql(self, payer: str, payee: str, query: str) -> str:
-            return E2ES00InfrastructureVerifier.EnvironmentOperations._clean_compose_stdout(
-                self._full(
-                    payer,
-                    payee,
+        def _sql(
+            self,
+            payer: str,
+            payee: str,
+            query: str,
+            *,
+            database: str = "agentvault",
+            administrator: bool = False,
+        ) -> str:
+            del payer, payee, administrator
+            return self._clean_compose_stdout(
+                self._compose(
+                    ("infra",),
                     "exec",
                     "-T",
                     "postgres",
                     "psql",
+                    "-v",
+                    "ON_ERROR_STOP=1",
                     "-U",
                     "agentvault",
                     "-d",
-                    "agentvault",
+                    database,
                     "-Atc",
                     query,
                 )
@@ -1410,8 +1444,8 @@ class E2ES00InfrastructureVerifier:
             self._apply_secret(
                 AGENTVAULT_NAMESPACE, "agentvault-secrets", agentvault_secret
             )
-            resource_fixture = Project.AGENTVAULT_CONFIG / "init.import.yaml"
-            resource_manifest = resource_fixture.read_text(encoding="utf-8")
+            resource_setup = Project.AGENTVAULT_CONFIG / "init.import.yaml"
+            resource_manifest = resource_setup.read_text(encoding="utf-8")
             if payee_language is not None:
                 if payee_language not in E2EImagesDefinitions.LANGUAGE_IMAGE_NAMES:
                     raise ValueError(f"unsupported payee language: {payee_language}")
@@ -1419,8 +1453,8 @@ class E2ES00InfrastructureVerifier:
                 marketpulse_origin = (
                     f"http://{payee_name}.{PAYEE_NAMESPACE}.svc.cluster.local:8081"
                 )
-                resource_manifest = ConsoleResourceFixture.render_agentvault_resources(
-                    resource_fixture, marketpulse_origin
+                resource_manifest = ConsoleResourceSetup.render_agentvault_resources(
+                    resource_setup, marketpulse_origin
                 )
             self._apply_config_map(
                 AGENTVAULT_NAMESPACE,
@@ -1431,12 +1465,12 @@ class E2ES00InfrastructureVerifier:
             evm_root = self.context.deploy_root / "evm" / "source"
             self._apply_config_map(
                 PAYMENT_NAMESPACE,
-                "evm-fixture-script",
+                "evm-setup-script",
                 {"deploy.sh": (evm_root / "deploy.sh").read_text(encoding="utf-8")},
             )
             self._apply_config_map(
                 PAYMENT_NAMESPACE,
-                "evm-fixture-artifacts",
+                "evm-setup-artifacts",
                 {
                     path.name: path.read_text(encoding="utf-8")
                     for path in sorted((evm_root / "artifacts").iterdir())
@@ -1478,22 +1512,25 @@ class E2ES00InfrastructureVerifier:
                     self.environment,
                     self._image_loader.platform,
                 )
-            component = E2EImagesDefinitions.COMPONENT_KEYS.get(
-                chart.parent.name if chart.name == "helm" else chart.name
-            )
-            selected = {
-                **selected,
-            }
+            name = Project.chart_component(chart)
+            component = E2EImagesDefinitions.COMPONENT_KEYS.get(name)
+            if name in Project.PRODUCTION_MIDDLEWARE:
+                component += "-helm"
             if component and not any(
                 key.endswith("image.repository") for key in selected
             ):
                 reference = E2EImagesDefinitions.reference(component, self.environment)
-                selected = {
-                    **self._image_reference_values(
-                        self._prepare_deployment_image(reference)
-                    ),
-                    **selected,
-                }
+                prefix = "jaeger.image" if name == "jaeger" else "image"
+                image_values = self._image_reference_values(
+                    self._prepare_deployment_image(reference), prefix
+                )
+                if name in Project.PRODUCTION_MIDDLEWARE:
+                    registry, repository = image_values[f"{prefix}.repository"].split(
+                        "/", 1
+                    )
+                    image_values[f"{prefix}.registry"] = registry
+                    image_values[f"{prefix}.repository"] = repository
+                selected = {**image_values, **selected}
             set_strings = selected
             arguments = [
                 "upgrade",
@@ -1546,7 +1583,7 @@ class E2ES00InfrastructureVerifier:
 
         def _initialize_base(self, role: str = "payee") -> None:
             self._helm_install(
-                "evm-fixture",
+                "evm-setup",
                 self._component_chart("evm"),
                 PAYMENT_NAMESPACE,
                 wait_for_jobs=True,
@@ -1826,7 +1863,7 @@ class E2ES00InfrastructureVerifier:
             self, executable: str, *arguments: str, timeout: float = 60
         ) -> str:
             if executable not in {"solana", "solana-keygen", "spl-token"}:
-                raise RuntimeError(f"unsupported Solana fixture command: {executable}")
+                raise RuntimeError(f"unsupported Solana setup command: {executable}")
             return self._kubectl(
                 "exec",
                 "--namespace",
@@ -1851,9 +1888,7 @@ class E2ES00InfrastructureVerifier:
             try:
                 keypair = json.loads(output)
             except json.JSONDecodeError as error:
-                raise RuntimeError(
-                    "Solana fixture keypair is not valid JSON"
-                ) from error
+                raise RuntimeError("Solana setup keypair is not valid JSON") from error
             if (
                 not isinstance(keypair, list)
                 or len(keypair) != 64
@@ -1866,11 +1901,19 @@ class E2ES00InfrastructureVerifier:
                 )
             ):
                 raise RuntimeError(
-                    "Solana fixture keypair has an invalid byte representation"
+                    "Solana setup keypair has an invalid byte representation"
                 )
             return json.dumps(keypair, separators=(",", ":"))
 
-        def _sql(self, payer: str, payee: str, query: str) -> str:
+        def _sql(
+            self,
+            payer: str,
+            payee: str,
+            query: str,
+            *,
+            database: str = "agentvault",
+            administrator: bool = False,
+        ) -> str:
             del payer, payee
             pod = self._kubectl(
                 "get",
@@ -1878,11 +1921,15 @@ class E2ES00InfrastructureVerifier:
                 "--namespace",
                 INFRA_NAMESPACE,
                 "--selector",
-                "app.kubernetes.io/name=postgres",
+                "app.kubernetes.io/instance=postgres,app.kubernetes.io/name=postgresql",
                 "--output=jsonpath={.items[0].metadata.name}",
             ).strip()
             if not pod:
                 raise RuntimeError("Kubernetes PostgreSQL pod was not found")
+            user = "postgres" if administrator else "agentvault"
+            password = (
+                "POSTGRES_POSTGRES_PASSWORD" if administrator else "POSTGRES_PASSWORD"
+            )
             return self._kubectl(
                 "exec",
                 "--namespace",
@@ -1891,9 +1938,9 @@ class E2ES00InfrastructureVerifier:
                 "--",
                 "sh",
                 "-ec",
-                'PGPASSWORD="$POSTGRES_PASSWORD" psql -U agentvault -d agentvault -At '
-                '--set=ON_ERROR_STOP=1 --command "$1"',
+                f'PGPASSWORD="${password}" exec psql -U {user} -d "$1" -At --set=ON_ERROR_STOP=1 --command "$2"',
                 "agentvault-e2e-query",
+                database,
                 query,
             ).strip()
 
@@ -1992,7 +2039,7 @@ class E2ES00InfrastructureVerifier:
             )
             values = self._payer_values(payer, payee)
             if failure_once:
-                values["env.QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT"] = "once"
+                values["env.QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION"] = "once"
             chart = self._payer_chart(payer)
             self._helm_install(
                 job,
@@ -2242,6 +2289,9 @@ class E2ES00InfrastructureVerifier:
                     "cargo",
                     "test",
                     "--locked",
+                    "--package",
+                    "agentvault-protocol",
+                    "--lib",
                     test_name,
                     "--",
                     "--ignored",
@@ -2408,7 +2458,8 @@ class E2ES00InfrastructureVerifier:
         runtime._sql(
             context.payer_language,
             context.payee_language,
-            f"CREATE DATABASE {database}",
+            f"CREATE DATABASE {database} OWNER agentvault",
+            administrator=True,
         )
         context.state["transaction_database"] = database
         ddl = (
@@ -2427,21 +2478,8 @@ class E2ES00InfrastructureVerifier:
             raise RuntimeError(
                 "transaction database must have an isolated verifier name"
             )
-        arguments = [
-            "psql",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-U",
-            "agentvault",
-            "-d",
-            database,
-            "-c",
-            statement,
-        ]
-        if runtime.backend == "docker":
-            return runtime._compose(("infra",), "exec", "-T", "postgres", *arguments)
-        return runtime._kubectl(
-            "exec", "-n", INFRA_NAMESPACE, "deployment/postgres", "--", *arguments
+        return runtime._sql(
+            context.payer_language, context.payee_language, statement, database=database
         )
 
     @staticmethod
@@ -2464,9 +2502,9 @@ class E2ES00InfrastructureVerifier:
         password = quote(
             environment.get("E2E_POSTGRES_PASSWORD", "agentvault-e2e-only"), safe=""
         )
-        environment["AGENTVAULT_TEST_POSTGRES_URL"] = (
-            f"postgres://agentvault:{password}@127.0.0.1:{port}/{database}"
-        )
+        environment[
+            "AGENTVAULT_TEST_POSTGRES_URL"
+        ] = f"postgres://agentvault:{password}@127.0.0.1:{port}/{database}"
         environment.setdefault("CARGO_BUILD_JOBS", "2")
         environment.setdefault("CARGO_INCREMENTAL", "0")
         environment.setdefault("CARGO_PROFILE_TEST_DEBUG", "0")
@@ -2507,6 +2545,7 @@ class E2ES00InfrastructureVerifier:
                 context.payer_language,
                 context.payee_language,
                 f"DROP DATABASE IF EXISTS {database} WITH (FORCE)",
+                administrator=True,
             )
         return json.dumps(
             {

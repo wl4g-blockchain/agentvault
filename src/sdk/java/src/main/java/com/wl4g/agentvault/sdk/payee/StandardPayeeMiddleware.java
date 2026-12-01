@@ -11,6 +11,10 @@ public final class StandardPayeeMiddleware {
         this.core = java.util.Objects.requireNonNull(core, "core");
     }
 
+    public ProtectionOutcome handle(PayeeOperation operation, PayeeMiddleware.Execution execute) {
+        return core.protect(operation, execute);
+    }
+
     public ProtectionOutcome handle(PayeeOperation operation) {
         return core.protect(operation);
     }

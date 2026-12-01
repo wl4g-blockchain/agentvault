@@ -39,8 +39,12 @@ class _AuthorizedMiddleware:
         value = headers.get("payment-response")
         return ("x402", value) if value else (None, None)
 
-    def protect(self, _operation):
+    def protect(self, _operation, execute):
         payment = SimpleNamespace(intent=SimpleNamespace(id="intent-1"))
+        if not execute(payment):
+            return SimpleNamespace(
+                outcome="execution_failed", challenge=None, payment=None
+            )
         return SimpleNamespace(outcome="authorized", challenge=None, payment=payment)
 
 
@@ -127,7 +131,10 @@ class _McpPayeeTransport:
         }
 
     def _intent(
-        self, request_hash: str, status: str, settled_amount: str,
+        self,
+        request_hash: str,
+        status: str,
+        settled_amount: str,
     ) -> dict[str, object]:
         return {
             "id": "intent-1",
@@ -166,8 +173,13 @@ class _McpPayeeTransport:
 class FastPayeeMiddlewareTest(unittest.TestCase):
     def test_route_is_exact(self):
         route = FastPayeeRoute.mcp_tool(
-            "/mcp", "marketpulse.realtime_news", "scenario", "price",
-            "mcp://marketpulse/realtime", "https://marketpulse.example")
+            "/mcp",
+            "marketpulse.realtime_news",
+            "scenario",
+            "price",
+            "mcp://marketpulse/realtime",
+            "https://marketpulse.example",
+        )
         self.assertEqual((route.method, route.path), ("POST", "/mcp"))
         self.assertEqual(route.mcp_tool_name, "marketpulse.realtime_news")
 
@@ -178,11 +190,21 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
             called.append(await _body(receive))
 
         route = FastPayeeRoute.mcp_tool(
-            "/mcp", "marketpulse.realtime_news", "scenario", "price",
-            "mcp://marketpulse/realtime", "https://marketpulse.example")
+            "/mcp",
+            "marketpulse.realtime_news",
+            "scenario",
+            "price",
+            "mcp://marketpulse/realtime",
+            "https://marketpulse.example",
+        )
         middleware = FastPayeeMiddleware(
-            app, middleware=PayeeMiddleware(_NoopTransport(), PayeeConfig()), routes=[route])
-        body = json.dumps({"method": "tools/call", "params": {"name": "marketpulse.yesterday_news"}}).encode()
+            app,
+            middleware=PayeeMiddleware(_NoopTransport(), PayeeConfig()),
+            routes=[route],
+        )
+        body = json.dumps(
+            {"method": "tools/call", "params": {"name": "marketpulse.yesterday_news"}}
+        ).encode()
         delivered = False
 
         async def receive():
@@ -195,8 +217,13 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
         async def send(_message):
             return None
 
-        asyncio.run(middleware(
-            {"type": "http", "method": "POST", "path": "/mcp", "headers": []}, receive, send))
+        asyncio.run(
+            middleware(
+                {"type": "http", "method": "POST", "path": "/mcp", "headers": []},
+                receive,
+                send,
+            )
+        )
         self.assertEqual(called, [body])
 
     def test_resource_release_log_keeps_run_and_intent_identity(self):
@@ -205,9 +232,16 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
             await send({"type": "http.response.body", "body": b"{}"})
 
         route = FastPayeeRoute(
-            "POST", "/paid", "scenario", "price",
-            "https://marketpulse.example/paid", "https://marketpulse.example")
-        middleware = FastPayeeMiddleware(app, middleware=_AuthorizedMiddleware(), routes=[route])
+            "POST",
+            "/paid",
+            "scenario",
+            "price",
+            "https://marketpulse.example/paid",
+            "https://marketpulse.example",
+        )
+        middleware = FastPayeeMiddleware(
+            app, middleware=_AuthorizedMiddleware(), routes=[route]
+        )
         body = b"{}"
         delivered = False
 
@@ -222,7 +256,9 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
             return None
 
         scope = {
-            "type": "http", "method": "POST", "path": "/paid",
+            "type": "http",
+            "method": "POST",
+            "path": "/paid",
             "headers": [(b"x-run-id", b"run-1"), (b"payment-signature", b"e30=")],
         }
         with self.assertLogs("agentvault.sdk", level="INFO") as captured:
@@ -232,15 +268,24 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
 
     def test_rejects_duplicate_payment_authorization_headers(self):
         async def app(_scope, _receive, _send):
-            raise AssertionError("protected application must not receive an ambiguous credential")
+            raise AssertionError(
+                "protected application must not receive an ambiguous credential"
+            )
 
         route = FastPayeeRoute.mcp_tool(
-            "/mcp", "marketpulse.realtime_news", "scenario", "price",
-            "mcp://marketpulse/realtime", "https://marketpulse.example")
-        middleware = FastPayeeMiddleware(app, middleware=_AuthorizedMiddleware(), routes=[route])
-        body = json.dumps({
-            "method": "tools/call", "params": {"name": route.mcp_tool_name}
-        }).encode()
+            "/mcp",
+            "marketpulse.realtime_news",
+            "scenario",
+            "price",
+            "mcp://marketpulse/realtime",
+            "https://marketpulse.example",
+        )
+        middleware = FastPayeeMiddleware(
+            app, middleware=_AuthorizedMiddleware(), routes=[route]
+        )
+        body = json.dumps(
+            {"method": "tools/call", "params": {"name": route.mcp_tool_name}}
+        ).encode()
         delivered = False
         messages = []
 
@@ -255,7 +300,9 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
             messages.append(message)
 
         scope = {
-            "type": "http", "method": "POST", "path": "/mcp",
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
             "headers": [
                 (b"x-run-id", b"run-1"),
                 (b"payment-authorization", b"Payment first"),
@@ -269,7 +316,11 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
 
     def test_x402_and_mpp_mcp_payee_flows_verify_settle_and_preserve_bearer(self):
         fixture = json.loads(
-            (Path(__file__).resolve().parents[4] / "tests" / "payment_protocol_mcp.json").read_text()
+            (
+                Path(__file__).resolve().parents[4]
+                / "tests"
+                / "payment_protocol_mcp.json"
+            ).read_text()
         )
         for protocol in ("x402", "mpp"):
             with self.subTest(protocol=protocol):
@@ -278,28 +329,36 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
                 app_calls: list[dict[str, object]] = []
 
                 async def app(scope, receive, send):
-                    app_calls.append({
-                        "headers": dict(scope["headers"]),
-                        "body": json.loads(await _body(receive)),
-                    })
-                    await send({
-                        "type": "http.response.start",
-                        "status": 200,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"content-length", b"999"),
-                        ],
-                    })
-                    await send({
-                        "type": "http.response.body",
-                        "body": json.dumps({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": {
-                                "content": [{"type": "text", "text": "paid"}]
-                            },
-                        }).encode(),
-                    })
+                    app_calls.append(
+                        {
+                            "headers": dict(scope["headers"]),
+                            "body": json.loads(await _body(receive)),
+                        }
+                    )
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 200,
+                            "headers": [
+                                (b"content-type", b"application/json"),
+                                (b"content-length", b"999"),
+                            ],
+                        }
+                    )
+                    await send(
+                        {
+                            "type": "http.response.body",
+                            "body": json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": 1,
+                                    "result": {
+                                        "content": [{"type": "text", "text": "paid"}]
+                                    },
+                                }
+                            ).encode(),
+                        }
+                    )
 
                 route = FastPayeeRoute.mcp_tool_with_protocol(
                     "/mcp",
@@ -339,8 +398,12 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
                 challenge_headers = {
                     name.lower(): value for name, value in unpaid[0]["headers"]
                 }
-                self.assertEqual(challenge_headers[b"payment-protocol"], protocol.encode())
-                self.assertEqual(challenge_headers[b"payment-expires-at"], b"2000000060")
+                self.assertEqual(
+                    challenge_headers[b"payment-protocol"], protocol.encode()
+                )
+                self.assertEqual(
+                    challenge_headers[b"payment-expires-at"], b"2000000060"
+                )
                 challenge = json.loads(unpaid[1]["body"])
                 if protocol == "x402":
                     self.assertTrue(challenge["result"]["isError"])
@@ -382,7 +445,9 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
                         business_root_meta.get("application/root"), "preserved"
                     )
                 self.assertEqual(len(app_calls), 1)
-                self.assertEqual(transport.request_hashes[0], transport.request_hashes[1])
+                self.assertEqual(
+                    transport.request_hashes[0], transport.request_hashes[1]
+                )
                 self.assertEqual(
                     [path for path, _ in transport.calls],
                     [
@@ -405,7 +470,11 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
 
     def test_mpp_invalid_mcp_credential_returns_verification_error(self):
         fixture = json.loads(
-            (Path(__file__).resolve().parents[4] / "tests" / "payment_protocol_mcp.json").read_text()
+            (
+                Path(__file__).resolve().parents[4]
+                / "tests"
+                / "payment_protocol_mcp.json"
+            ).read_text()
         )
         contract = fixture["protocols"]["mpp"]
         transport = _McpPayeeTransport("mpp", contract)
@@ -416,18 +485,18 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
 
         middleware = FastPayeeMiddleware(
             app,
-            middleware=PayeeMiddleware(
-                transport, PayeeConfig(protocols=("mpp",))
-            ),
-            routes=[FastPayeeRoute.mcp_tool_with_protocol(
-                "/mcp",
-                "marketpulse.realtime",
-                "scenario",
-                "price",
-                "mcp://marketpulse/realtime",
-                "https://merchant.test",
-                "mpp",
-            )],
+            middleware=PayeeMiddleware(transport, PayeeConfig(protocols=("mpp",))),
+            routes=[
+                FastPayeeRoute.mcp_tool_with_protocol(
+                    "/mcp",
+                    "marketpulse.realtime",
+                    "scenario",
+                    "price",
+                    "mcp://marketpulse/realtime",
+                    "https://merchant.test",
+                    "mpp",
+                )
+            ],
         )
         request = {
             "jsonrpc": "2.0",
@@ -439,11 +508,15 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
                 "_meta": contract["credential_meta"],
             },
         }
-        messages = self._invoke(middleware, request, [
-            (b"content-type", b"application/json"),
-            (b"x-run-id", b"run-1"),
-            (b"authorization", b"Bearer application-token"),
-        ])
+        messages = self._invoke(
+            middleware,
+            request,
+            [
+                (b"content-type", b"application/json"),
+                (b"x-run-id", b"run-1"),
+                (b"authorization", b"Bearer application-token"),
+            ],
+        )
         response = json.loads(messages[1]["body"])
         self.assertEqual(messages[0]["status"], 200)
         self.assertEqual(response["error"]["code"], -32043)
@@ -455,24 +528,34 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
 
     def test_paid_mcp_business_failure_is_preserved_for_delivery_retry(self):
         fixture = json.loads(
-            (Path(__file__).resolve().parents[4] / "tests" / "payment_protocol_mcp.json").read_text()
+            (
+                Path(__file__).resolve().parents[4]
+                / "tests"
+                / "payment_protocol_mcp.json"
+            ).read_text()
         )
         contract = fixture["protocols"]["x402"]
 
         async def app(_scope, _receive, send):
-            await send({
-                "type": "http.response.start",
-                "status": 503,
-                "headers": [(b"content-type", b"application/json")],
-            })
-            await send({
-                "type": "http.response.body",
-                "body": json.dumps({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "error": {"code": -32004, "message": "retry delivery"},
-                }).encode(),
-            })
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 503,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            await send(
+                {
+                    "type": "http.response.body",
+                    "body": json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "error": {"code": -32004, "message": "retry delivery"},
+                        }
+                    ).encode(),
+                }
+            )
 
         middleware = FastPayeeMiddleware(
             app,
@@ -480,31 +563,100 @@ class FastPayeeMiddlewareTest(unittest.TestCase):
                 _McpPayeeTransport("x402", contract),
                 PayeeConfig(protocols=("x402",)),
             ),
-            routes=[FastPayeeRoute.mcp_tool(
-                "/mcp",
-                "marketpulse.realtime",
-                "scenario",
-                "price",
-                "mcp://marketpulse/realtime",
-                "https://merchant.test",
-            )],
+            routes=[
+                FastPayeeRoute.mcp_tool(
+                    "/mcp",
+                    "marketpulse.realtime",
+                    "scenario",
+                    "price",
+                    "mcp://marketpulse/realtime",
+                    "https://merchant.test",
+                )
+            ],
         )
-        messages = self._invoke(middleware, {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "marketpulse.realtime",
-                "_meta": contract["credential_meta"],
+        messages = self._invoke(
+            middleware,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "marketpulse.realtime",
+                    "_meta": contract["credential_meta"],
+                },
             },
-        }, [
-            (b"content-type", b"application/json"),
-            (b"x-run-id", b"run-1"),
-        ])
+            [
+                (b"content-type", b"application/json"),
+                (b"x-run-id", b"run-1"),
+            ],
+        )
         self.assertEqual(messages[0]["status"], 503)
         response = json.loads(messages[1]["body"])
         self.assertEqual(response["error"]["message"], "retry delivery")
         self.assertNotIn("result", response)
+
+    def test_rejects_encoded_or_forged_execution_before_settlement(self):
+        contract = json.loads(
+            (
+                Path(__file__).resolve().parents[4] / "tests/payment_protocol_mcp.json"
+            ).read_text()
+        )["protocols"]["x402"]
+        for kind in ("encoded", "root_evidence"):
+            with self.subTest(kind=kind):
+                transport = _McpPayeeTransport("x402", contract)
+
+                async def app(_scope, _receive, send):
+                    message = {"jsonrpc": "2.0", "id": 1, "result": {"content": []}}
+                    headers = [(b"content-type", b"application/json")]
+                    if kind == "encoded":
+                        headers.append((b"content-encoding", b"gzip"))
+                    else:
+                        message["_meta"] = {"x402/payment-response": {}}
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 200,
+                            "headers": headers,
+                        }
+                    )
+                    await send(
+                        {
+                            "type": "http.response.body",
+                            "body": json.dumps(message).encode(),
+                        }
+                    )
+
+                middleware = FastPayeeMiddleware(
+                    app,
+                    middleware=PayeeMiddleware(transport, PayeeConfig()),
+                    routes=[
+                        FastPayeeRoute.mcp_tool(
+                            "/mcp",
+                            "marketpulse.realtime",
+                            "scenario",
+                            "price",
+                            "mcp://marketpulse/realtime",
+                            "https://merchant.test",
+                        )
+                    ],
+                )
+                messages = self._invoke(
+                    middleware,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "marketpulse.realtime",
+                            "_meta": contract["credential_meta"],
+                        },
+                    },
+                    [(b"content-type", b"application/json"), (b"x-run-id", b"run-1")],
+                )
+                self.assertEqual(messages[0]["status"], 502)
+                self.assertNotIn(
+                    "/api/v1/payee/settle", [path for path, _ in transport.calls]
+                )
 
     @staticmethod
     def _invoke(

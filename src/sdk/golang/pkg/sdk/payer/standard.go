@@ -185,7 +185,7 @@ func (m *StandardPayerMiddleware) RoundTrip(request *http.Request) (*http.Respon
 				return model.PayerHTTPResponse{}, sendErr
 			}
 			if a2aCall != nil {
-				return m.A2AResponse(authorized, a2aPaidBody, view)
+				return view, nil
 			}
 			if view.Status >= 200 && view.Status < 300 {
 				if _, valid := m.boundMCPResponse(view.Body, mcpID, true); !valid {
@@ -198,6 +198,11 @@ func (m *StandardPayerMiddleware) RoundTrip(request *http.Request) (*http.Respon
 		if response != nil && response.Body != nil {
 			response.Body.Close()
 		}
+	}, func(view model.PayerHTTPResponse) error {
+		if messageCandidate && a2aCall != nil {
+			return m.ReportA2A(request.Context(), operation, authorized, a2aPaidBody, view)
+		}
+		return m.Report(request.Context(), operation, authorized, view)
 	})
 	if err != nil {
 		return nil, err

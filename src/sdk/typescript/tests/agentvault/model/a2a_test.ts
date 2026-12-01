@@ -72,3 +72,27 @@ test("A2A shared native contract, Cartesian matrix and unsupported carriers", ()
   delete embedded.result.status.message.metadata["x402.payment.required"];
   assert.throws(() => registry.a2aChallenge(embedded, 65536));
 });
+
+test("A2A receipt history preserves failures, deduplicates retries and rejects ambiguity", () => {
+  const contract = JSON.parse(
+    readFileSync(
+      new URL("../../../../tests/payment_protocol_a2a.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const adapter = new PaymentProtocolFactory().create(["x402"]).a2a("x402");
+  const response = structuredClone(contract.protocols.x402.settled_response);
+  const meta = response.result.status.message.metadata;
+  const success = meta["x402.payment.receipts"][0];
+  meta["x402.payment.receipts"] = [contract.failed_receipt, success, success];
+  assert.ok(adapter.a2aEvidence(response, 65536));
+  meta["x402.payment.receipts"].push({ ...success, transaction: "0x2222" });
+  assert.throws(() => adapter.a2aEvidence(response, 65536));
+  meta["x402.payment.status"] = "payment-failed";
+  meta["x402.payment.receipts"] = [contract.failed_receipt];
+  assert.equal(adapter.a2aEvidence(response, 65536), undefined);
+  meta["x402.payment.receipts"] = [
+    { ...contract.failed_receipt, errorReason: "" },
+  ];
+  assert.throws(() => adapter.a2aEvidence(response, 65536));
+});

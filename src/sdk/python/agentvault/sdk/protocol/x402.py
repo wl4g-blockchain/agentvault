@@ -21,9 +21,19 @@ from x402.mcp.utils import (
     extract_payment_required_from_result,
     extract_payment_response_from_meta,
 )
-from x402.schemas import PaymentPayload, PaymentRequired, SettleResponse, parse_payment_required
+from x402.schemas import (
+    PaymentPayload,
+    PaymentRequired,
+    SettleResponse,
+    parse_payment_required,
+)
 
-from ..model import HttpCredential, PaymentChallenge, PaymentCredential, SettledIncomingPayment
+from ..model import (
+    HttpCredential,
+    PaymentChallenge,
+    PaymentCredential,
+    SettledIncomingPayment,
+)
 from .adapter import (
     HttpResponse,
     McpMetadata,
@@ -37,14 +47,17 @@ from .adapter import (
 # x402.schemas.PaymentPayload envelope. Importing the mechanism modules solely
 # for their dataclasses requires x402[evm,svm] and would pull chain RPC/signing
 # dependencies into this transport-only SDK boundary.
-_Eip3009AuthorizationPayload = TypedDict("_Eip3009AuthorizationPayload", {
-    "from": str,
-    "to": str,
-    "value": str,
-    "validAfter": str,
-    "validBefore": str,
-    "nonce": str,
-})
+_Eip3009AuthorizationPayload = TypedDict(
+    "_Eip3009AuthorizationPayload",
+    {
+        "from": str,
+        "to": str,
+        "value": str,
+        "validAfter": str,
+        "validBefore": str,
+        "nonce": str,
+    },
+)
 
 
 class _Eip3009ExactPayload(TypedDict):
@@ -85,7 +98,9 @@ class X402Adapter(PaymentProtocol):
         self._settlement(value, "PAYMENT-RESPONSE")
         return MerchantEvidence("payment-response", value)
 
-    def presented_credential(self, headers: Mapping[str, str], limit: int) -> object | None:
+    def presented_credential(
+        self, headers: Mapping[str, str], limit: int
+    ) -> object | None:
         encoded = self._header(headers, "payment-signature")
         if not encoded:
             return None
@@ -105,7 +120,9 @@ class X402Adapter(PaymentProtocol):
 
     def receipt(self, payment: SettledIncomingPayment) -> HttpResponse:
         settlement = self._payment_settlement(payment)
-        return HttpResponse({"Payment-Response": encode_payment_response_header(settlement)})
+        return HttpResponse(
+            {"Payment-Response": encode_payment_response_header(settlement)}
+        )
 
     def mcp_request_metadata_key(self) -> str:
         return MCP_PAYMENT_META_KEY
@@ -121,7 +138,9 @@ class X402Adapter(PaymentProtocol):
         result = parsed["result"]
         if result.get("isError") is not True:
             return None
-        content = result.get("content") if isinstance(result.get("content"), list) else []
+        content = (
+            result.get("content") if isinstance(result.get("content"), list) else []
+        )
         structured = result.get("structuredContent")
         structured_required = None
         if isinstance(structured, dict):
@@ -169,7 +188,9 @@ class X402Adapter(PaymentProtocol):
             raise ValueError("MCP params._meta must be an object")
         if MCP_PAYMENT_META_KEY not in meta:
             return None
-        self._bounded_json(meta[MCP_PAYMENT_META_KEY], limit, "MCP x402 payment metadata")
+        self._bounded_json(
+            meta[MCP_PAYMENT_META_KEY], limit, "MCP x402 payment metadata"
+        )
         payload = extract_payment_from_meta({"_meta": meta})
         if not isinstance(payload, PaymentPayload) or payload.x402_version != 2:
             raise ValueError("MCP x402 payment metadata is not PaymentPayload v2")
@@ -179,14 +200,18 @@ class X402Adapter(PaymentProtocol):
     def mcp_payment_required(self, challenge: PaymentChallenge) -> McpPaymentRequired:
         return self._mcp_payment_result(self._challenge_payment_required(challenge))
 
-    def mcp_payment_rejected(self, challenge: PaymentChallenge, message: str) -> McpPaymentRequired:
+    def mcp_payment_rejected(
+        self, challenge: PaymentChallenge, message: str
+    ) -> McpPaymentRequired:
         required = self._challenge_payment_required(challenge).model_copy(
             update={"error": message}
         )
         return self._mcp_payment_result(required)
 
     def mcp_receipt(
-        self, _challenge: PaymentChallenge, payment: SettledIncomingPayment,
+        self,
+        _challenge: PaymentChallenge,
+        payment: SettledIncomingPayment,
     ) -> McpMetadata:
         settlement = self._payment_settlement(payment)
         return McpMetadata(
@@ -194,12 +219,16 @@ class X402Adapter(PaymentProtocol):
             settlement.model_dump(by_alias=True, exclude_none=True),
         )
 
-    def mcp_merchant_evidence(self, meta: object, limit: int) -> MerchantEvidence | None:
+    def mcp_merchant_evidence(
+        self, meta: object, limit: int
+    ) -> MerchantEvidence | None:
         if not isinstance(meta, dict):
             raise ValueError("MCP result._meta must be an object")
         if MCP_PAYMENT_RESPONSE_META_KEY not in meta:
             return None
-        self._bounded_json(meta[MCP_PAYMENT_RESPONSE_META_KEY], limit, "MCP x402 receipt metadata")
+        self._bounded_json(
+            meta[MCP_PAYMENT_RESPONSE_META_KEY], limit, "MCP x402 receipt metadata"
+        )
         settlement = extract_payment_response_from_meta(MCPToolResult([], meta=meta))
         if settlement is None or not settlement.success or not settlement.payer:
             raise ValueError("MCP x402 settlement metadata is invalid")
@@ -207,7 +236,9 @@ class X402Adapter(PaymentProtocol):
             "payment-response", encode_payment_response_header(settlement)
         )
 
-    def _challenge_payment_required(self, challenge: PaymentChallenge) -> PaymentRequired:
+    def _challenge_payment_required(
+        self, challenge: PaymentChallenge
+    ) -> PaymentRequired:
         if challenge.protocol != self.name or not isinstance(challenge.payload, dict):
             raise ValueError("x402 challenge protocol or payload is invalid")
         value = challenge.payload.get("payment_required")
@@ -235,10 +266,16 @@ class X402Adapter(PaymentProtocol):
             raise ValueError(f"{label} is not PaymentPayload v2")
         # The wire is an unordered JSON object. Validate field names using the
         # official models, without reserializing their defaults or field order.
-        for value, model in ((wire, payload), (wire["accepted"], payload.accepted),
-                             (wire.get("resource"), payload.resource)):
+        for value, model in (
+            (wire, payload),
+            (wire["accepted"], payload.accepted),
+            (wire.get("resource"), payload.resource),
+        ):
             if model is not None:
-                fields = {field.alias or name for name, field in type(model).model_fields.items()}
+                fields = {
+                    field.alias or name
+                    for name, field in type(model).model_fields.items()
+                }
                 if not set(value).issubset(fields):
                     raise ValueError(f"{label} contains unknown x402 fields")
         self._validate_exact_payload(payload, label)
@@ -255,7 +292,12 @@ class X402Adapter(PaymentProtocol):
                 raise ValueError(f"{label} is not an official EIP-3009 payload")
             authorization = wire.get("authorization")
             if not isinstance(authorization, dict) or set(authorization) != {
-                "from", "to", "value", "validAfter", "validBefore", "nonce",
+                "from",
+                "to",
+                "value",
+                "validAfter",
+                "validBefore",
+                "nonce",
             }:
                 raise ValueError(f"{label} is not an official EIP-3009 payload")
             typed = cast(_Eip3009ExactPayload, wire)
@@ -263,7 +305,9 @@ class X402Adapter(PaymentProtocol):
             if (
                 not isinstance(typed["signature"], str)
                 or not typed["signature"]
-                or not all(isinstance(value, str) and value for value in authorization.values())
+                or not all(
+                    isinstance(value, str) and value for value in authorization.values()
+                )
             ):
                 raise ValueError(f"{label} is not an official EIP-3009 payload")
             extra = payload.accepted.extra
@@ -283,7 +327,9 @@ class X402Adapter(PaymentProtocol):
             try:
                 decoded = base64.b64decode(transaction, validate=True)
             except (binascii.Error, TypeError, ValueError) as error:
-                raise ValueError(f"{label} has no canonical base64 Solana transaction") from error
+                raise ValueError(
+                    f"{label} has no canonical base64 Solana transaction"
+                ) from error
             if not decoded or base64.b64encode(decoded).decode() != transaction:
                 raise ValueError(f"{label} has no canonical base64 Solana transaction")
             fee_payer = payload.accepted.extra.get("feePayer")
@@ -300,7 +346,9 @@ class X402Adapter(PaymentProtocol):
             or not receipt.payer
             or not receipt.asset.network
         ):
-            raise ValueError("confirmed x402 receipt omitted transaction, payer, or network")
+            raise ValueError(
+                "confirmed x402 receipt omitted transaction, payer, or network"
+            )
         return SettleResponse(
             success=True,
             payer=receipt.payer,
@@ -325,11 +373,13 @@ class X402Adapter(PaymentProtocol):
     def _mcp_payment_result(self, required: PaymentRequired) -> McpPaymentRequired:
         value = required.model_dump(by_alias=True, exclude_none=True)
         text = required.model_dump_json(by_alias=True, exclude_none=True)
-        return McpPaymentRequired(result={
-            "content": [{"type": "text", "text": text}],
-            "structuredContent": value,
-            "isError": True,
-        })
+        return McpPaymentRequired(
+            result={
+                "content": [{"type": "text", "text": text}],
+                "structuredContent": value,
+                "isError": True,
+            }
+        )
 
     @staticmethod
     def _bounded_json(value: object, limit: int, label: str) -> bytes:
@@ -343,8 +393,9 @@ class X402Adapter(PaymentProtocol):
 
     @staticmethod
     def _header(headers: Mapping[str, str], wanted: str) -> str:
-        return next((value for name, value in headers.items() if name.lower() == wanted), "")
-
+        return next(
+            (value for name, value in headers.items() if name.lower() == wanted), ""
+        )
 
     def a2a_extension(self) -> str:
         return "https://github.com/google-agentic-commerce/a2a-x402/blob/main/spec/v0.2"
@@ -360,39 +411,84 @@ class X402Adapter(PaymentProtocol):
                 raise ValueError("embedded A2A payment mandates are unsupported")
             return None
         task = A2ACall.task(message)
-        if task.status.state != "input-required" or meta.get("x402.payment.status") != "payment-required":
+        if (
+            task.status.state != "input-required"
+            or meta.get("x402.payment.status") != "payment-required"
+        ):
             raise ValueError("A2A payment challenge state is invalid")
         # Reuse the upstream v2 parser through the existing protocol projection.
-        return self.mcp_challenge({"result": {"isError": True, "structuredContent": required}}, limit)
+        return self.mcp_challenge(
+            {"result": {"isError": True, "structuredContent": required}}, limit
+        )
 
-    def a2a_apply_credential(self, message: dict, credential: PaymentCredential) -> None:
+    def a2a_apply_credential(
+        self, message: dict, credential: PaymentCredential
+    ) -> None:
         meta = A2ACall.metadata(message)
         if any(key.startswith("x402.payment.") for key in meta):
             raise ValueError("A2A request already contains payment metadata")
-        meta.update({"x402.payment.status": "payment-submitted", "x402.payment.payload": self.mcp_credential(credential).value})
+        meta.update(
+            {
+                "x402.payment.status": "payment-submitted",
+                "x402.payment.payload": self.mcp_credential(credential).value,
+            }
+        )
 
     def a2a_presented_credential(self, message: dict, limit: int) -> object | None:
         meta = A2ACall.metadata(message)
         keys = {key for key in meta if key.startswith("x402.payment.")}
         if not keys:
             return None
-        if keys != {"x402.payment.status", "x402.payment.payload"} or meta["x402.payment.status"] != "payment-submitted":
+        if (
+            keys != {"x402.payment.status", "x402.payment.payload"}
+            or meta["x402.payment.status"] != "payment-submitted"
+        ):
             raise ValueError("invalid A2A payment credential metadata")
-        return self.presented_mcp_credential({self.mcp_request_metadata_key(): meta["x402.payment.payload"]}, limit)
+        return self.presented_mcp_credential(
+            {self.mcp_request_metadata_key(): meta["x402.payment.payload"]}, limit
+        )
 
     def a2a_strip_credential(self, message: dict) -> None:
         meta = A2ACall.metadata(message)
         meta.pop("x402.payment.status", None)
         meta.pop("x402.payment.payload", None)
 
-    def a2a_payment_required(self, challenge: PaymentChallenge, task: Task, rejected: bool) -> McpPaymentRequired:
-        required = self._challenge_payment_required(challenge).model_dump(by_alias=True, exclude_none=True)
-        meta = {"x402.payment.status": "payment-required", "x402.payment.required": required}
+    def a2a_payment_required(
+        self, challenge: PaymentChallenge, task: Task, rejected: bool
+    ) -> McpPaymentRequired:
+        history = self._a2a_receipt_history(
+            task.status.message.metadata or {} if task.status.message else {}
+        )
+        meta = {
+            "x402.payment.status": "payment-failed" if rejected else "payment-required"
+        }
         if rejected:
             meta["x402.payment.error"] = "PAYMENT_INVALID"
+            history.append(
+                {
+                    "success": False,
+                    "network": challenge.asset.network,
+                    "transaction": "",
+                    "errorReason": "Payment verification failed",
+                }
+            )
+        else:
+            meta["x402.payment.required"] = self._challenge_payment_required(
+                challenge
+            ).model_dump(by_alias=True, exclude_none=True)
+        meta["x402.payment.receipts"] = history
         result = task.model_copy(deep=True)
-        result.status = TaskStatus(state="input-required", message=self._a2a_message(task, "Payment required", meta))
-        return McpPaymentRequired(result=result.model_dump(by_alias=True, exclude_none=True))
+        result.status = TaskStatus(
+            state="input-required",
+            message=self._a2a_message(
+                task,
+                "Payment verification failed" if rejected else "Payment required",
+                meta,
+            ),
+        )
+        return McpPaymentRequired(
+            result=result.model_dump(by_alias=True, exclude_none=True)
+        )
 
     def a2a_evidence(self, message: dict, limit: int) -> MerchantEvidence | None:
         result = message.get("result")
@@ -401,23 +497,121 @@ class X402Adapter(PaymentProtocol):
         meta = result.get("status", {}).get("message", {}).get("metadata", {})
         if "x402.payment.receipts" not in meta:
             return None
+        self._bounded_json(message, limit, "A2A payment response")
         A2ACall.task(message)
-        receipts = meta["x402.payment.receipts"]
-        if not isinstance(receipts, list) or len(receipts) != 1 or meta.get("x402.payment.status") != "payment-completed":
-            raise ValueError("A2A requires exactly one completed payment receipt")
-        return self.mcp_merchant_evidence({self.mcp_receipt_metadata_key(): receipts[0]}, limit)
+        receipts = self._a2a_receipt_history(meta)
+        if meta.get("x402.payment.status") != "payment-completed":
+            return None
+        successes = [receipt for receipt in receipts if receipt["success"]]
+        if len(successes) != 1:
+            raise ValueError("A2A requires one unambiguous successful receipt")
+        return self.mcp_merchant_evidence(
+            {self.mcp_receipt_metadata_key(): successes[0]}, limit
+        )
 
-    def a2a_inject_receipt(self, message: dict, challenge: PaymentChallenge, payment: SettledIncomingPayment) -> None:
+    def a2a_verified(self, task: Task) -> Task:
+        result = task.model_copy(deep=True)
+        meta = dict(task.status.message.metadata or {}) if task.status.message else {}
+        receipts = self._a2a_receipt_history(meta)
+        meta = {
+            key: value
+            for key, value in meta.items()
+            if not key.startswith("x402.payment.")
+        }
+        meta.update(
+            {
+                "x402.payment.status": "payment-verified",
+                "x402.payment.receipts": receipts,
+            }
+        )
+        result.status = TaskStatus(
+            state="working", message=self._a2a_message(task, "Payment verified", meta)
+        )
+        return result
+
+    def a2a_validate_response(
+        self, message: dict, previous: Task | None = None
+    ) -> None:
         task = A2ACall.task(message)
-        status_message = task.status.message or self._a2a_message(task, "Payment completed", {})
+        meta = task.status.message.metadata or {} if task.status.message else {}
+        trusted = (
+            previous.status.message.metadata or {}
+            if previous and previous.status.message
+            else {}
+        )
+        for key, value in meta.items():
+            if key.startswith("x402.payment.") and (
+                key not in trusted or value != trusted[key]
+            ):
+                raise ValueError("handler changed payment metadata")
+
+    def a2a_inject_receipt(
+        self,
+        message: dict,
+        challenge: PaymentChallenge,
+        payment: SettledIncomingPayment,
+        previous: Task | None = None,
+    ) -> None:
+        self.a2a_validate_response(message, previous)
+        task = A2ACall.task(message)
+        status_message = task.status.message or self._a2a_message(
+            task, "Payment completed", {}
+        )
         meta = dict(status_message.metadata or {})
-        if any(key.startswith("x402.payment.") for key in meta):
-            raise ValueError("handler attempted to supply payment metadata")
-        meta.update({"x402.payment.status": "payment-completed", "x402.payment.receipts": [self.mcp_receipt(challenge, payment).value]})
+        trusted = (
+            previous.status.message.metadata or {}
+            if previous and previous.status.message
+            else {}
+        )
+        for key in list(meta):
+            if key.startswith("x402.payment."):
+                del meta[key]
+        receipts = self._a2a_receipt_history(trusted)
+        receipt = self.mcp_receipt(challenge, payment).value
+        if receipt not in receipts:
+            receipts.append(receipt)
+        meta.update(
+            {
+                "x402.payment.status": "payment-completed",
+                "x402.payment.receipts": receipts,
+            }
+        )
         status_message.metadata = meta
-        message["result"]["status"]["message"] = status_message.model_dump(by_alias=True, exclude_none=True)
+        message["result"]["status"]["message"] = status_message.model_dump(
+            by_alias=True, exclude_none=True
+        )
+
+    def _a2a_receipt_history(self, meta: dict) -> list[dict]:
+        values = meta.get("x402.payment.receipts", [])
+        if not isinstance(values, list):
+            raise ValueError("invalid A2A receipt history")
+        receipts = []
+        for value in values:
+            if (
+                not isinstance(value, dict)
+                or type(value.get("success")) is not bool
+                or not value.get("network")
+            ):
+                raise ValueError("invalid A2A receipt")
+            SettleResponse.model_validate(value)
+            if value["success"]:
+                if not all(
+                    value.get(key) for key in ("payer", "transaction", "network")
+                ):
+                    raise ValueError("invalid successful A2A receipt")
+            elif not value.get("errorReason"):
+                raise ValueError("failed A2A receipt omitted reason")
+            if not value["success"] or value not in receipts:
+                receipts.append(dict(value))
+        return receipts
 
     @staticmethod
     def _a2a_message(task: Task, text: str, meta: dict) -> Message:
-        return Message(message_id=str(uuid4()), role="agent", task_id=task.id, context_id=task.context_id,
-                       parts=[Part(root=TextPart(text=text))], metadata=meta)
+        return Message(
+            message_id=str(uuid4()),
+            role="agent",
+            task_id=task.id,
+            context_id=task.context_id,
+            parts=[Part(root=TextPart(text=text))],
+            metadata=meta,
+        )

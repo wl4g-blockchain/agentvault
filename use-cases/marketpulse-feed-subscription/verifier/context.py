@@ -76,7 +76,7 @@ _CANONICAL_MARKETPULSE_ORIGIN = "http://127.0.0.1:8081"
 _MARKETPULSE_PRICE = "price-realtime-news"
 
 
-class ConsoleResourceFixture:
+class ConsoleResourceSetup:
     @staticmethod
     def _resource_documents(path: Path) -> list[dict[str, Any]]:
         documents: list[dict[str, Any]] = []
@@ -115,7 +115,7 @@ class ConsoleResourceFixture:
         except yaml.YAMLError as error:
             raise ValueError(f"invalid resource YAML: {error}") from error
         if not documents:
-            raise ValueError("resource fixture is empty")
+            raise ValueError("resource setup is empty")
         return documents
 
     @staticmethod
@@ -137,14 +137,14 @@ class ConsoleResourceFixture:
 
     @staticmethod
     def render_agentvault_resources(path: Path, marketpulse_origin: str) -> str:
-        """Render the canonical import fixture for one runtime origin.
+        """Render the canonical import setup for one runtime origin.
 
         Environment projection is intentionally limited to the origin-bound Policy
         and Price fields.  All authoritative identifiers and payment constraints
-        remain byte-for-byte equivalent to the canonical fixture.
+        remain byte-for-byte equivalent to the canonical setup.
         """
-        origin = ConsoleResourceFixture._normalized_origin(marketpulse_origin)
-        documents = ConsoleResourceFixture._resource_documents(path)
+        origin = ConsoleResourceSetup._normalized_origin(marketpulse_origin)
+        documents = ConsoleResourceSetup._resource_documents(path)
         policy_count = 0
         price_count = 0
         for document in documents:
@@ -168,7 +168,7 @@ class ConsoleResourceFixture:
                 price_count += 1
         if policy_count == 0 or price_count != 1:
             raise ValueError(
-                "canonical fixture must contain Policies and exactly one MarketPulse Price"
+                "canonical setup must contain Policies and exactly one MarketPulse Price"
             )
         return yaml.safe_dump_all(
             documents,
@@ -182,7 +182,7 @@ class ConsoleResourceFixture:
     def load_agentvault_resources(path: Path) -> dict[str, list[dict[str, Any]]]:
         """Load strict resource documents and expose their domain data by kind."""
         collections = {name: [] for name in COLLECTION_BY_KIND.values()}
-        for document in ConsoleResourceFixture._resource_documents(path):
+        for document in ConsoleResourceSetup._resource_documents(path):
             kind = document["kind"]
             collection = COLLECTION_BY_KIND[kind]
             metadata = document["metadata"]
@@ -215,7 +215,7 @@ class VerificationContext:
     evidence_run_id: str | None = None
     payment_profile: str = "evm"
     message_protocol: str = "mcp"
-    fail_after_settlement: bool = False
+    fail_after_verification: bool = False
     state: dict = field(default_factory=dict, compare=False, repr=False)
     completed: dict = field(default_factory=dict, compare=False, repr=False)
 

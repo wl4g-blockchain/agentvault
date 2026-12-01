@@ -6,7 +6,7 @@ import {
   type PaymentCredentialWire,
   type PaymentIntent,
   type PaymentReceipt,
-} from './base.js';
+} from "./base.js";
 
 export interface ResolvePriceRequest {
   scenarioId: string;
@@ -82,21 +82,31 @@ export interface McpProtectionRequest extends OperationContext {
 }
 
 export type ProtectionOutcome =
-  | { outcome: 'payment_required'; challenge: PaymentChallenge }
-  | { outcome: 'authorized'; challenge: PaymentChallenge; payment: SettledIncomingPayment };
+  | { outcome: "payment_required"; challenge: PaymentChallenge }
+  | { outcome: "execution_failed"; challenge: PaymentChallenge }
+  | {
+      outcome: "authorized";
+      challenge: PaymentChallenge;
+      payment: SettledIncomingPayment;
+    };
 
-export function validateResolvePriceRequest(request: ResolvePriceRequest): void {
-  required('scenarioId', request.scenarioId);
-  required('resource', request.resource);
-  if (request.protocol !== undefined) required('protocol', request.protocol);
+export function validateResolvePriceRequest(
+  request: ResolvePriceRequest,
+): void {
+  required("scenarioId", request.scenarioId);
+  required("resource", request.resource);
+  if (request.protocol !== undefined) required("protocol", request.protocol);
 }
 
 export function validatePayeeOperation(operation: PayeeOperation): void {
   for (const [name, value] of [
-    ['scenarioId', operation.scenarioId], ['runId', operation.runId],
-    ['priceId', operation.priceId],
-    ['resource', operation.resource], ['origin', operation.origin],
-    ['protocol', operation.protocol], ['requestHash', operation.requestHash],
+    ["scenarioId", operation.scenarioId],
+    ["runId", operation.runId],
+    ["priceId", operation.priceId],
+    ["resource", operation.resource],
+    ["origin", operation.origin],
+    ["protocol", operation.protocol],
+    ["requestHash", operation.requestHash],
   ]) {
     required(name!, value!);
   }

@@ -303,6 +303,9 @@ impl<T: VaultTransport> PayerMiddleware<T> {
                 "HTTP settlement receipt protocol does not match the paid credential".to_owned(),
             ));
         }
+        let execution_failed = serde_json::from_slice::<Value>(&response.body).is_ok_and(|message| {
+            message["jsonrpc"] == "2.0" && (message.get("error").is_some() || message["result"]["isError"] == true)
+        });
         let mcp_evidence = if response.body.is_empty() {
             None
         } else if let Ok(message) = serde_json::from_slice::<Value>(&response.body) {
@@ -343,7 +346,7 @@ impl<T: VaultTransport> PayerMiddleware<T> {
                 ),
             )
             .await?;
-        } else if (200..300).contains(&response.status) {
+        } else if !execution_failed && (200..300).contains(&response.status) {
             return Err(Error::UnsafeRetry(format!(
                 "successful {} response has no settlement evidence; payment remains reserved",
                 adapter.name()

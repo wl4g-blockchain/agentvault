@@ -9,7 +9,7 @@ from util.postgres import E2EPostgresChecker
 
 from verifier.context import (
     LANGUAGES,
-    ConsoleResourceFixture,
+    ConsoleResourceSetup,
     FullFlowEvidence,
     VerificationContext,
     create_deployer,
@@ -373,7 +373,7 @@ class E2ES20PurchaseVerifier:
                     "--rm",
                     "--no-deps",
                     "-e",
-                    "QUANTSTREAM_E2E_FAIL_AFTER_SETTLEMENT=once",
+                    "QUANTSTREAM_E2E_FAIL_AFTER_VERIFICATION=once",
                     f"quantstream-{payer_language}",
                 )
                 time.sleep(2)
@@ -552,11 +552,11 @@ class E2ES20PurchaseVerifier:
                 context.payer_language, context.payee_language, sql
             )
         )
-        fixtures = ConsoleResourceFixture.load_agentvault_resources(
+        setups = ConsoleResourceSetup.load_agentvault_resources(
             Project.AGENTVAULT_CONFIG / "init.import.yaml"
         )
         checker.require_scalar(
-            "SELECT count(*) FROM pay_wallet", str(len(fixtures["wallets"]))
+            "SELECT count(*) FROM pay_wallet", str(len(setups["wallets"]))
         )
 
     @staticmethod

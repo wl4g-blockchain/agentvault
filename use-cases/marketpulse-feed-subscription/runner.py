@@ -518,15 +518,15 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--message-protocol", choices=("mcp", "a2a"), default="mcp")
     result.add_argument(
-        "--fail-after-settlement",
+        "--fail-after-verification",
         action="store_true",
-        help="manual payments: inject one application failure after settlement, then retry delivery",
+        help="manual payments: inject one application failure after verification, then retry execution",
     )
     result.add_argument(
         "--transport",
         choices=("http",),
         default="http",
-        help="AgentVault payer/payee control-plane transport; matrix always verifies both",
+        help="AgentVault payer/payee control-plane transport",
     )
     result.add_argument("--skip-build", action="store_true")
     result.add_argument("--reuse-build", action="store_true")
@@ -546,7 +546,7 @@ def parser() -> argparse.ArgumentParser:
         "--e2e-sdk-scope",
         choices=Project.SDK_SCOPES,
         default="simple",
-        help="SDK matrix: simple=Rust/Go 2x2x2 (default), full=five-language 5x5x2",
+        help="SDK matrix over HTTP: simple=Rust/Go 2x2 (default), full=five-language 5x5",
     )
     result.add_argument(
         "--resume-run",
@@ -643,7 +643,7 @@ def main() -> None:
                             evidence_run_id=args.matrix_evidence_run,
                             payment_profile=args.payment_profile,
                             message_protocol=args.message_protocol,
-                            fail_after_settlement=args.fail_after_settlement,
+                            fail_after_verification=args.fail_after_verification,
                         )
                         with progress.step(
                             "scenario",

@@ -60,8 +60,11 @@ func TestGinPayeeMiddlewareCompletesOfficialMCPFlows(t *testing.T) {
 				if ginContext.GetHeader("Authorization") != "Bearer application-token" {
 					t.Fatal("application Bearer authorization was not preserved")
 				}
-				if payment, ok := PaymentFromContext(ginContext); !ok || payment.Intent.ID != "intent-1" {
-					t.Fatalf("trusted settlement was not attached to context: %#v", payment)
+				if payment, ok := (GinPayeeMiddleware{}).VerificationFromContext(ginContext); !ok || payment.Intent.ID != "intent-1" {
+					t.Fatalf("trusted verification was not attached to context: %#v", payment)
+				}
+				if payment, ok := PaymentFromContext(ginContext); ok || payment != nil {
+					t.Fatal("settlement evidence was available before execution")
 				}
 				body, err := io.ReadAll(ginContext.Request.Body)
 				if err != nil {

@@ -144,26 +144,26 @@ func (helper *MCPHelper) YesterdayNews(ctx context.Context, runID string) (ToolR
 	return helper.call(ctx, yesterdayTool, runID, false)
 }
 
-func (helper *MCPHelper) RealtimeNews(ctx context.Context, runID string, failAfterSettlement bool) (ToolResult, error) {
+func (helper *MCPHelper) RealtimeNews(ctx context.Context, runID string, failAfterVerification bool) (ToolResult, error) {
 	if helper.messageProtocol == "a2a" {
-		return helper.callA2A(ctx, runID, failAfterSettlement)
+		return helper.callA2A(ctx, runID, failAfterVerification)
 	}
-	return helper.call(ctx, realtimeTool, runID, failAfterSettlement)
+	return helper.call(ctx, realtimeTool, runID, failAfterVerification)
 }
 
 func (helper *MCPHelper) call(
 	ctx context.Context,
 	tool string,
 	runID string,
-	failAfterSettlement bool,
+	failAfterVerification bool,
 ) (ToolResult, error) {
 	if _, ok := helper.tools[tool]; !ok {
 		return ToolResult{}, fmt.Errorf("MarketPulse MCP tool %q is not registered", tool)
 	}
 	headers := make(http.Header)
 	headers.Set("x-run-id", runID)
-	if failAfterSettlement {
-		headers.Set("x-e2e-fail-after-settlement", "once")
+	if failAfterVerification {
+		headers.Set("x-e2e-fail-after-verification", "once")
 	}
 	result, err := helper.client.CallTool(ctx, mcp.CallToolRequest{
 		Header: headers,

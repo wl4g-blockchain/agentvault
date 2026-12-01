@@ -167,11 +167,21 @@ pub trait PaymentProtocol: Send + Sync {
     fn a2a_evidence(&self, _message: &Value, _limit: usize) -> Result<Option<MerchantEvidence>> {
         Ok(None)
     }
+    fn a2a_verified(&self, task: &a2a_types::Task) -> Result<a2a_types::Task> {
+        let mut task = task.clone();
+        task.status.state = a2a_types::TaskState::Working;
+        Ok(task)
+    }
+    fn a2a_validate_response(&self, _message: &Value, _previous: Option<&a2a_types::Task>) -> Result<()> {
+        Ok(())
+    }
+
     fn a2a_inject_receipt(
         &self,
         _message: &mut Value,
         _challenge: &PaymentChallenge,
         _payment: &SettledIncomingPayment,
+        _task: Option<&a2a_types::Task>,
     ) -> Result<()> {
         Err(crate::A2aCall::invalid("A2A unsupported"))
     }
@@ -228,6 +238,13 @@ impl ProtocolRegistry {
         }
         Ok(selected)
     }
+    pub fn a2a_validate_response(&self, message: &Value, previous: &a2a_types::Task) -> Result<()> {
+        for name in &self.priority {
+            self.get(name)?.a2a_validate_response(message, Some(previous))?;
+        }
+        Ok(())
+    }
+
     pub fn a2a_strip_credentials(&self, message: &mut Value) -> Result<()> {
         for name in &self.priority {
             self.get(name)?.a2a_strip_credential(message)?;

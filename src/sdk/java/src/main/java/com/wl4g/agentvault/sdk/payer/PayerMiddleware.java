@@ -2,7 +2,6 @@ package com.wl4g.agentvault.sdk.payer;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
 import com.wl4g.agentvault.sdk.config.Config.PayerConfig;
 import com.wl4g.agentvault.sdk.model.Base;
 import com.wl4g.agentvault.sdk.model.Base.OperationContext;
@@ -149,7 +148,8 @@ public final class PayerMiddleware {
             JsonNode message,
             PayerRequestContext context,
             Map<String, String> headers) {
-        return com.wl4g.agentvault.sdk.model.A2a.parse(request.body(), config.maxChallengeBytes()) != null
+        return com.wl4g.agentvault.sdk.model.A2a.parse(request.body(), config.maxChallengeBytes())
+                        != null
                 ? a2a().authorize(request, message, context, headers)
                 : authorizeMcp(request, message, context, headers);
     }
@@ -281,11 +281,20 @@ public final class PayerMiddleware {
 
     public void reportMcp(
             PayerRequestContext context, AuthorizedPayment authorized, JsonNode metadata) {
+        reportMcp(context, authorized, metadata, true);
+    }
+
+    public void reportMcp(
+            PayerRequestContext context,
+            AuthorizedPayment authorized,
+            JsonNode metadata,
+            boolean settledExpected) {
         if (!authorized.intent().protocol().equals(authorized.credential().protocol())) {
             throw new IllegalStateException("outbound payment protocol binding is invalid");
         }
         ProtocolRegistry.McpEvidence selected =
                 protocols.mcpMerchantEvidence(metadata, config.maxChallengeBytes());
+        if (selected == null && !settledExpected) return;
         if (selected == null || !authorized.intent().protocol().equals(selected.protocol())) {
             throw new IllegalStateException(
                     "successful "

@@ -4,8 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
-import io.a2a.server.tasks.TaskStore;
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Payee.Authorized;
@@ -15,6 +13,8 @@ import com.wl4g.agentvault.sdk.model.Payee.ProtectionOutcome;
 import com.wl4g.agentvault.sdk.payee.PayeeMiddleware.InvalidPaymentException;
 import com.wl4g.agentvault.sdk.protocol.PaymentProtocol;
 import com.wl4g.agentvault.sdk.transport.VaultTransport.ApiException;
+
+import io.a2a.server.tasks.TaskStore;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
@@ -42,13 +42,15 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Spring Servlet payee adapter; register once as a Filter bean. */
 public final class SpringInterceptorPayeeMiddleware extends OncePerRequestFilter {
     private static final System.Logger LOG = System.getLogger("com.wl4g.agentvault.sdk");
     public static final String PAYMENT_ATTRIBUTE =
             SpringInterceptorPayeeMiddleware.class.getName() + ".PAYMENT";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    public static final String VERIFICATION_ATTRIBUTE = "agentvault.verified_payment";
+    private static final ObjectMapper JSON = A2a.JSON;
 
     public record Route(
             String method,
@@ -175,6 +177,11 @@ public final class SpringInterceptorPayeeMiddleware extends OncePerRequestFilter
             if (call != null) {
                 replayable = new ReplayableRequest(request, call.canonicalBody());
             }
+            if (route.a2aTaskStore() != null
+                    && com.wl4g.agentvault.sdk.model.A2a.parse(body, maxBodyBytes) == null) {
+                chain.doFilter(replayable, response);
+                return;
+            }
             var requestHeaders = headers(request);
             String runId = request.getHeader("x-run-id");
             if (runId == null || runId.isBlank()) {
@@ -213,38 +220,125 @@ public final class SpringInterceptorPayeeMiddleware extends OncePerRequestFilter
                                     : core.presentedMcpCredential(
                                             route.protocol(), call.metadata());
             byte[] requestBody = call == null ? body : call.canonicalBody();
-            ProtectionOutcome outcome =
-                    core.protect(
-                            new PayeeOperation(
-                                    route.scenarioId(),
-                                    runId,
-                                    route.priceId(),
-                                    route.resource(),
-                                    route.origin(),
-                                    route.protocol(),
-                                    hash(request.getMethod(), request.getRequestURI(), requestBody),
-                                    credential));
+            var businessRequest = replayable;
+            var businessCall = call;
+            var buffered = new BufferedResponse(response, maxBodyBytes);
+            var parent = io.opentelemetry.context.Context.current();
+            if (!io.opentelemetry.api.trace.Span.current().getSpanContext().isValid()) {
+                parent =
+                        io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+                                .getInstance()
+                                .extract(
+                                        parent,
+                                        requestHeaders,
+                                        new io.opentelemetry.context.propagation.TextMapGetter<
+                                                Map<String, String>>() {
+                                            public Iterable<String> keys(
+                                                    Map<String, String> carrier) {
+                                                return carrier.keySet();
+                                            }
+
+                                            public String get(
+                                                    Map<String, String> carrier, String key) {
+                                                return carrier.entrySet().stream()
+                                                        .filter(
+                                                                item ->
+                                                                        item.getKey()
+                                                                                .equalsIgnoreCase(
+                                                                                        key))
+                                                        .map(Map.Entry::getValue)
+                                                        .findFirst()
+                                                        .orElse(null);
+                                            }
+                                        });
+            }
+            ProtectionOutcome outcome;
+            try (var parentScope = parent.makeCurrent()) {
+                outcome =
+                        core.protect(
+                                new PayeeOperation(
+                                        route.scenarioId(),
+                                        runId,
+                                        route.priceId(),
+                                        route.resource(),
+                                        route.origin(),
+                                        route.protocol(),
+                                        hash(
+                                                request.getMethod(),
+                                                request.getRequestURI(),
+                                                requestBody),
+                                        credential),
+                                verification -> {
+                                    businessRequest.setAttribute(
+                                            VERIFICATION_ATTRIBUTE, verification);
+                                    var current = businessCall;
+                                    if (current != null && current.a2a() != null)
+                                        core.a2a().executing(current.a2a(), verification);
+                                    if (current != null && current.a2a() != null) {
+                                        var task = current.a2a().task();
+                                        var meta = task.getMetadata();
+                                        var state =
+                                                JSON.valueToTree(task).at("/status/state").asText();
+                                        if (meta.get("agentvault.payment.execution_hash") != null
+                                                && (Boolean.TRUE.equals(
+                                                                meta.get(
+                                                                        "agentvault.payment.execution_accepted"))
+                                                        || List.of(
+                                                                        "completed",
+                                                                        "failed",
+                                                                        "canceled",
+                                                                        "rejected")
+                                                                .contains(state))) {
+                                            buffered.setContentType("application/json");
+                                            var replay = JSON.createObjectNode();
+                                            replay.put("jsonrpc", "2.0");
+                                            replay.set("id", current.id());
+                                            replay.set("result", JSON.valueToTree(task));
+                                            JSON.writeValue(buffered.getOutputStream(), replay);
+                                            return Boolean.TRUE.equals(
+                                                            meta.get(
+                                                                    "agentvault.payment.execution_accepted"))
+                                                    || state.equals("completed");
+                                        }
+                                    }
+                                    chain.doFilter(businessRequest, buffered);
+                                    return buffered.accepted(businessCall, core);
+                                });
+            }
             if (outcome instanceof PaymentRequired required) {
                 if (call == null) sendHttpChallenge(response, protocol, required.challenge());
                 else sendMcpChallenge(response, call, required.challenge(), false);
                 return;
             }
+            if (outcome instanceof com.wl4g.agentvault.sdk.model.Payee.ExecutionFailed) {
+                buffered.commit(buffered.bytes());
+                return;
+            }
             Authorized authorized = (Authorized) outcome;
             replayable.setAttribute(PAYMENT_ATTRIBUTE, authorized.payment());
             if (call == null) {
-                var receipt = protocol.receipt(authorized.payment());
-                chain.doFilter(
-                        replayable,
-                        new ProtectedReceiptResponse(
-                                response, receipt.headers(), core.merchantEvidenceHeaderNames()));
+                protocol.receipt(authorized.payment()).headers().forEach(buffered::setHeader);
+                buffered.commit(buffered.bytes());
             } else {
-                PaymentProtocol.McpMetadata receipt =
-                        call.a2a() == null
-                                ? core.mcpReceipt(authorized.challenge(), authorized.payment())
-                                : null;
-                var buffered = new BufferedResponse(response, maxBodyBytes);
-                chain.doFilter(replayable, buffered);
-                buffered.commitMcp(call, receipt, core, authorized);
+                var message =
+                        com.wl4g.agentvault.sdk.model.A2a.response(
+                                JSON.readTree(buffered.bytes()), call.id());
+                if (call.a2a() != null)
+                    message =
+                            core.a2a()
+                                    .receipt(
+                                            call.a2a(),
+                                            message,
+                                            authorized.challenge(),
+                                            authorized.payment());
+                else {
+                    var result = com.wl4g.agentvault.sdk.model.A2a.object(message.get("result"));
+                    if (!result.hasNonNull("_meta")) result.putObject("_meta");
+                    var receipt = core.mcpReceipt(authorized.challenge(), authorized.payment());
+                    com.wl4g.agentvault.sdk.model.A2a.object(result.get("_meta"))
+                            .set(receipt.key(), receipt.value());
+                }
+                buffered.commit(JSON.writeValueAsBytes(message));
             }
             if (response.getStatus() >= 200 && response.getStatus() < 300) {
                 LOG.log(
@@ -452,22 +546,145 @@ public final class SpringInterceptorPayeeMiddleware extends OncePerRequestFilter
     private static final class BufferedResponse extends HttpServletResponseWrapper {
         private final int limit;
         private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+        private final java.util.Map<String, java.util.List<String>> headers =
+                new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         private ServletOutputStream stream;
         private PrintWriter writer;
+        private int status = 200;
+        private String encoding = StandardCharsets.UTF_8.name();
 
-        private BufferedResponse(HttpServletResponse response, int limit) {
+        BufferedResponse(HttpServletResponse response, int limit) {
             super(response);
             this.limit = limit;
+            response.getHeaderNames()
+                    .forEach(
+                            key ->
+                                    headers.put(
+                                            key,
+                                            new java.util.ArrayList<>(response.getHeaders(key))));
+        }
+
+        @Override
+        public void setStatus(int value) {
+            status = value;
+        }
+
+        @Override
+        public int getStatus() {
+            return status;
+        }
+
+        @Override
+        public boolean isCommitted() {
+            return false;
+        }
+
+        @Override
+        public void setHeader(String key, String value) {
+            if (value == null) headers.remove(key);
+            else headers.put(key, new java.util.ArrayList<>(java.util.List.of(value)));
+        }
+
+        @Override
+        public void addHeader(String key, String value) {
+            headers.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(value);
+        }
+
+        @Override
+        public String getHeader(String key) {
+            var values = headers.get(key);
+            return values == null || values.isEmpty() ? null : values.get(0);
+        }
+
+        @Override
+        public java.util.Collection<String> getHeaders(String key) {
+            return java.util.List.copyOf(headers.getOrDefault(key, java.util.List.of()));
+        }
+
+        @Override
+        public java.util.Collection<String> getHeaderNames() {
+            return java.util.Set.copyOf(headers.keySet());
+        }
+
+        @Override
+        public boolean containsHeader(String key) {
+            return headers.containsKey(key);
+        }
+
+        @Override
+        public void setContentType(String value) {
+            setHeader("Content-Type", value);
+        }
+
+        @Override
+        public String getContentType() {
+            return getHeader("Content-Type");
+        }
+
+        @Override
+        public void setCharacterEncoding(String value) {
+            encoding = value;
+        }
+
+        @Override
+        public String getCharacterEncoding() {
+            return encoding;
+        }
+
+        @Override
+        public void setContentLength(int value) {
+            setContentLengthLong(value);
+        }
+
+        @Override
+        public void setContentLengthLong(long value) {
+            setHeader("Content-Length", Long.toString(value));
+        }
+
+        @Override
+        public void sendError(int value) throws IOException {
+            sendError(value, null);
+        }
+
+        @Override
+        public void sendError(int value, String message) throws IOException {
+            resetBuffer();
+            status = value;
+            if (message != null) getWriter().write(message);
+        }
+
+        @Override
+        public void sendRedirect(String location) {
+            resetBuffer();
+            status = 302;
+            setHeader("Location", location);
+        }
+
+        @Override
+        public void resetBuffer() {
+            body.reset();
+        }
+
+        @Override
+        public void reset() {
+            resetBuffer();
+            headers.clear();
+            status = 200;
+        }
+
+        @Override
+        public void flushBuffer() {
+            if (writer != null) writer.flush();
         }
 
         @Override
         public ServletOutputStream getOutputStream() {
-            if (writer != null) throw new IllegalStateException("getWriter() was already called");
+            if (writer != null) throw new IllegalStateException("getWriter was already called");
             return outputStream();
         }
 
         private ServletOutputStream outputStream() {
-            if (stream == null) {
+            if (stream == null)
                 stream =
                         new ServletOutputStream() {
                             @Override
@@ -478,194 +695,91 @@ public final class SpringInterceptorPayeeMiddleware extends OncePerRequestFilter
                             @Override
                             public void setWriteListener(WriteListener listener) {
                                 throw new UnsupportedOperationException(
-                                        "SSE/async MCP responses are unsupported");
+                                        "paid response must be buffered");
                             }
 
                             @Override
                             public void write(int value) throws IOException {
-                                ensureCapacity(1);
+                                ensure(1);
                                 body.write(value);
                             }
 
                             @Override
                             public void write(byte[] value, int offset, int length)
                                     throws IOException {
-                                ensureCapacity(length);
+                                ensure(length);
                                 body.write(value, offset, length);
                             }
 
-                            private void ensureCapacity(int added) throws IOException {
-                                if ((long) body.size() + added > limit) {
-                                    throw new IOException(
-                                            "paid MCP response exceeds configured limit");
-                                }
+                            private void ensure(int length) throws IOException {
+                                if ((long) body.size() + length > limit)
+                                    throw new IOException("paid response exceeds configured limit");
                             }
                         };
-            }
             return stream;
         }
 
         @Override
         public PrintWriter getWriter() throws IOException {
-            if (stream != null)
-                throw new IllegalStateException("getOutputStream() was already called");
-            if (writer == null) {
-                writer =
-                        new PrintWriter(
-                                new OutputStreamWriter(outputStream(), getCharacterEncoding()),
-                                false);
-            }
+            if (stream != null && writer == null)
+                throw new IllegalStateException("getOutputStream was already called");
+            if (writer == null)
+                writer = new PrintWriter(new OutputStreamWriter(outputStream(), encoding), false);
             return writer;
         }
 
-        @Override
-        public void flushBuffer() throws IOException {
-            if (writer != null) writer.flush();
+        byte[] bytes() throws IOException {
+            if (writer != null) {
+                writer.flush();
+                if (writer.checkError())
+                    throw new IOException("business response could not be buffered");
+            }
+            return body.toByteArray();
         }
 
-        private void commitMcp(
-                McpCall call,
-                PaymentProtocol.McpMetadata receipt,
-                PayeeMiddleware core,
-                Authorized authorized)
-                throws IOException {
-            if (writer != null) writer.flush();
-            HttpServletResponse delegate = (HttpServletResponse) getResponse();
-            if (delegate.getContentType() == null
-                    || !delegate.getContentType()
+        boolean accepted(McpCall call, PayeeMiddleware core) throws IOException {
+            if (core.merchantEvidenceHeaderNames().stream().anyMatch(this::containsHeader))
+                throw new IllegalArgumentException("handler supplied payment headers");
+            boolean accepted = status >= 200 && status < 300;
+            if (call == null) return accepted;
+            if (getHeader("Content-Encoding") != null
+                    && !getHeader("Content-Encoding").equals("identity"))
+                throw new IllegalArgumentException("paid message response must be unencoded");
+            if (getContentType() == null
+                    || !getContentType()
                             .toLowerCase(java.util.Locale.ROOT)
-                            .startsWith("application/json")) {
-                throw new IllegalStateException(
-                        "paid MCP handler must return a bounded application/json response");
-            }
-            var headers = new LinkedHashMap<String, String>();
-            for (String name : delegate.getHeaderNames())
-                headers.put(name, delegate.getHeader(name));
-            if (core.merchantEvidenceHeaderNames().stream()
-                    .anyMatch(
-                            owned -> headers.keySet().stream().anyMatch(owned::equalsIgnoreCase))) {
-                throw new IllegalStateException(
-                        "paid MCP handler attempted to supply settlement evidence");
-            }
-            final JsonNode message;
-            try {
-                message = JSON.readTree(body.toByteArray());
-            } catch (JsonProcessingException error) {
-                throw new IllegalStateException("paid MCP handler returned invalid JSON", error);
-            }
-            if (message == null || !message.isObject() || !call.id().equals(message.get("id"))) {
-                throw new IllegalStateException("paid MCP response id does not match its request");
-            }
-            if (call.a2a() != null) {
-                var paid =
-                        core.a2a()
-                                .receipt(
-                                        call.a2a(),
-                                        message,
-                                        authorized.challenge(),
-                                        authorized.payment());
-                byte[] encoded = A2a.JSON.writeValueAsBytes(paid);
-                if (encoded.length > limit)
-                    throw new IllegalStateException("A2A response exceeds configured limit");
-                delegate.setStatus(200);
-                delegate.setContentType("application/json");
-                delegate.setContentLength(encoded.length);
-                delegate.getOutputStream().write(encoded);
-                delegate.flushBuffer();
-                return;
-            }
-            JsonNode rawResult = message.get("result");
-            if (rawResult != null && !rawResult.isObject()) {
-                throw new IllegalStateException(
-                        "paid MCP handler returned an invalid JSON-RPC result");
-            }
-            ObjectNode result = rawResult == null ? null : (ObjectNode) rawResult;
-            JsonNode existing = result == null ? null : result.get("_meta");
-            if (existing != null && !existing.isObject()) {
-                throw new IllegalStateException("paid MCP result._meta must be an object");
-            }
-            ObjectNode metadata =
-                    existing == null ? JSON.createObjectNode() : ((ObjectNode) existing).deepCopy();
-            if (result != null
-                    && (core.mcpMerchantEvidence(metadata) != null
-                            || metadata.has(receipt.key()))) {
-                throw new IllegalStateException(
-                        "paid MCP handler attempted to supply settlement metadata");
-            }
-            if (delegate.getStatus() < 200 || delegate.getStatus() >= 300) {
-                if (result == null && !message.path("error").isObject()) {
-                    throw new IllegalStateException(
-                            "paid MCP handler must return a JSON-RPC result or error");
-                }
-                byte[] encoded = body.toByteArray();
-                delegate.setContentType("application/json");
-                delegate.setContentLength(encoded.length);
-                delegate.getOutputStream().write(encoded);
-                delegate.flushBuffer();
-                return;
-            }
-            if (result == null) {
-                throw new IllegalStateException(
-                        "paid MCP handler must return a matching JSON-RPC result");
-            }
-            metadata.set(receipt.key(), receipt.value());
-            result.set("_meta", metadata);
-            byte[] encoded = JSON.writeValueAsBytes(message);
-            if (encoded.length > limit) {
-                throw new IllegalStateException("paid MCP response exceeds configured limit");
-            }
-            delegate.setContentType("application/json");
-            delegate.setContentLength(encoded.length);
-            delegate.getOutputStream().write(encoded);
-            delegate.flushBuffer();
-        }
-    }
-
-    private static final class ProtectedReceiptResponse extends HttpServletResponseWrapper {
-        private final java.util.Map<String, String> receiptHeaders;
-        private final java.util.List<String> protectedHeaders;
-
-        private ProtectedReceiptResponse(
-                HttpServletResponse response,
-                java.util.Map<String, String> receiptHeaders,
-                java.util.List<String> protectedHeaders) {
-            super(response);
-            this.receiptHeaders = java.util.Map.copyOf(receiptHeaders);
-            this.protectedHeaders = java.util.List.copyOf(protectedHeaders);
-            applyReceipt();
+                            .startsWith("application/json"))
+                throw new IllegalArgumentException("message response must be application/json");
+            var message =
+                    com.wl4g.agentvault.sdk.model.A2a.response(JSON.readTree(bytes()), call.id());
+            if (call.a2a() != null) return core.a2a().accepted(call.a2a(), message) && accepted;
+            if (core.mcpMerchantEvidence(
+                            message.has("_meta") ? message.get("_meta") : JSON.createObjectNode())
+                    != null)
+                throw new IllegalArgumentException("handler supplied root payment metadata");
+            if (message.has("error")) return false;
+            var result = com.wl4g.agentvault.sdk.model.A2a.object(message.get("result"));
+            var meta = result.hasNonNull("_meta") ? result.get("_meta") : JSON.createObjectNode();
+            if (core.mcpMerchantEvidence(meta) != null)
+                throw new IllegalArgumentException("handler supplied payment metadata");
+            if (result.has("isError") && !result.get("isError").isBoolean())
+                throw new IllegalArgumentException("invalid MCP execution result");
+            return accepted && !result.path("isError").asBoolean(false);
         }
 
-        @Override
-        public void setHeader(String name, String value) {
-            if (protectedHeader(name)) {
-                throw new IllegalStateException(
-                        "paid handler attempted to replace settlement evidence");
-            }
-            super.setHeader(name, value);
-        }
-
-        @Override
-        public void addHeader(String name, String value) {
-            if (protectedHeader(name)) {
-                throw new IllegalStateException(
-                        "paid handler attempted to append settlement evidence");
-            }
-            super.addHeader(name, value);
-        }
-
-        @Override
-        public void reset() {
-            super.reset();
-            applyReceipt();
-        }
-
-        private boolean protectedHeader(String name) {
-            return protectedHeaders.stream().anyMatch(name::equalsIgnoreCase);
-        }
-
-        private void applyReceipt() {
-            HttpServletResponse delegate = (HttpServletResponse) getResponse();
-            receiptHeaders.forEach(delegate::setHeader);
+        void commit(byte[] value) throws IOException {
+            if (value.length > limit)
+                throw new IOException("paid response exceeds configured limit");
+            var response = (HttpServletResponse) getResponse();
+            response.reset();
+            response.setStatus(status);
+            headers.forEach(
+                    (key, values) -> {
+                        if (!key.equalsIgnoreCase("Content-Length"))
+                            values.forEach(item -> response.addHeader(key, item));
+                    });
+            response.setContentLength(value.length);
+            response.getOutputStream().write(value);
         }
     }
 

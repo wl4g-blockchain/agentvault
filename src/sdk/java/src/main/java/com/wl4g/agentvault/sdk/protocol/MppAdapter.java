@@ -10,13 +10,13 @@ import com.stripe.mpp.Credential;
 import com.stripe.mpp.Json;
 import com.stripe.mpp.Receipt;
 import com.stripe.mpp.error.VerificationFailedException;
-
-import io.a2a.spec.Task;
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Base.HttpCredential;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Base.PaymentCredential;
 import com.wl4g.agentvault.sdk.model.Payee.SettledIncomingPayment;
+
+import io.a2a.spec.Task;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -646,8 +646,17 @@ public final class MppAdapter implements PaymentProtocol {
     }
 
     @Override
+    public void a2aValidateResponse(JsonNode message, io.a2a.spec.Task previous) {
+        if (A2a.metadata(message, true).has(mcpReceiptMetadataKey()))
+            throw new IllegalArgumentException("handler supplied MPP receipt");
+    }
+
+    @Override
     public void a2aInjectReceipt(
-            JsonNode message, PaymentChallenge challenge, SettledIncomingPayment payment) {
+            JsonNode message,
+            PaymentChallenge challenge,
+            SettledIncomingPayment payment,
+            io.a2a.spec.Task previous) {
         var meta = A2a.metadata(message, true);
         var receipt = mcpReceipt(challenge, payment);
         if (meta.has(receipt.key()))

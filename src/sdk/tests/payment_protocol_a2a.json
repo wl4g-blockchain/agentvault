@@ -300,5 +300,168 @@
       "protocol": "mpp",
       "role": "payee"
     }
-  ]
+  ],
+  "failed_receipt": {
+    "success": false,
+    "network": "eip155:42431",
+    "transaction": "",
+    "errorReason": "invalid_signature"
+  },
+  "execution": {
+    "stages": [
+      "verify",
+      "execute",
+      "settle"
+    ],
+    "metrics": {
+      "operations": "agentvault.sdk.payee.stage.operations",
+      "duration": "agentvault.sdk.payee.stage.duration",
+      "active": "agentvault.sdk.payee.stage.active"
+    },
+    "accepted_task_states": [
+      "submitted",
+      "working",
+      "completed"
+    ],
+    "outcomes": {
+      "success": [
+        "success",
+        "success",
+        "success"
+      ],
+      "verification_rejected": [
+        "rejected",
+        "skipped",
+        "skipped"
+      ],
+      "execution_failed": [
+        "success",
+        "failure",
+        "skipped"
+      ],
+      "execution_exception": [
+        "success",
+        "failure",
+        "skipped"
+      ],
+      "settlement_unknown": [
+        "success",
+        "success",
+        "unknown"
+      ]
+    },
+    "challenge": {
+      "scenario_id": "scenario",
+      "price_id": "price",
+      "resource": "https://merchant.test/a2a",
+      "protocol": "x402",
+      "asset": {
+        "network": "eip155:42431",
+        "asset": "USDC",
+        "decimals": 6
+      },
+      "amount": "1000",
+      "recipient": "0x1111111111111111111111111111111111111111",
+      "nonce": "nonce-1",
+      "challenge_hash": "challenge-1",
+      "expires_at": 2000000060,
+      "payload": {
+        "payment_required": {
+          "x402Version": 2,
+          "resource": {
+            "url": "https://merchant.test/a2a",
+            "mimeType": "application/json"
+          },
+          "accepts": [
+            {
+              "scheme": "exact",
+              "network": "eip155:42431",
+              "amount": "1000",
+              "payTo": "0x1111111111111111111111111111111111111111",
+              "maxTimeoutSeconds": 60,
+              "asset": "0x2222222222222222222222222222222222222222",
+              "extra": {
+                "name": "USDC",
+                "version": "2"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "verification": {
+      "intent": {
+        "id": "intent-1",
+        "scenario_id": "scenario",
+        "run_id": "run-1",
+        "price_id": "price",
+        "direction": "inbound",
+        "protocol": "x402",
+        "asset": {
+          "network": "eip155:42431",
+          "asset": "USDC",
+          "decimals": 6
+        },
+        "amount": "1000",
+        "settled_amount": "0",
+        "recipient": "0x1111111111111111111111111111111111111111",
+        "resource": "https://merchant.test/a2a",
+        "challenge_hash": "challenge-1",
+        "request_hash": "request-1",
+        "status": "pending_settlement",
+        "reservation_status": "unreserved",
+        "reserved_amount": "0",
+        "created_at": 1,
+        "updated_at": 2
+      },
+      "valid": true,
+      "verification_ref": "verification-1"
+    },
+    "settlement": {
+      "intent": {
+        "id": "intent-1",
+        "scenario_id": "scenario",
+        "run_id": "run-1",
+        "price_id": "price",
+        "direction": "inbound",
+        "protocol": "x402",
+        "asset": {
+          "network": "eip155:42431",
+          "asset": "USDC",
+          "decimals": 6
+        },
+        "amount": "1000",
+        "settled_amount": "1000",
+        "recipient": "0x1111111111111111111111111111111111111111",
+        "resource": "https://merchant.test/a2a",
+        "challenge_hash": "challenge-1",
+        "request_hash": "request-1",
+        "status": "settled",
+        "reservation_status": "unreserved",
+        "reserved_amount": "0",
+        "created_at": 1,
+        "updated_at": 2
+      },
+      "receipt": {
+        "intent_id": "intent-1",
+        "scenario_id": "scenario",
+        "direction": "inbound",
+        "protocol": "x402",
+        "asset": {
+          "network": "eip155:42431",
+          "asset": "USDC",
+          "decimals": 6
+        },
+        "recipient": "0x1111111111111111111111111111111111111111",
+        "payer": "0x3333333333333333333333333333333333333333",
+        "requested_amount": "1000",
+        "settled_amount": "1000",
+        "status": "settled",
+        "tx_hash": "0x1111",
+        "settlement_ref": "settlement-1",
+        "evidence_hash": "evidence-1",
+        "confirmed_at": 2000000000
+      }
+    }
+  }
 }

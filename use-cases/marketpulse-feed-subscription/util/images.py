@@ -58,6 +58,8 @@ class E2EImagesDefinitions:
         "maven": f"{DOCKER_HUB}/library/maven:3.9.9-eclipse-temurin-17",
         "postgres": f"{DOCKER_HUB}/pgvector/pgvector:pg16",
         "jaeger": f"{DOCKER_HUB}/jaegertracing/all-in-one:1.76.0",
+        "postgres-helm": f"{DOCKER_HUB}/bitnamilegacy/postgresql:16.4.0-debian-12-r14",
+        "jaeger-helm": f"{DOCKER_HUB}/jaegertracing/jaeger:2.23.0",
         "anvil": "ghcr.io/foundry-rs/foundry:v1.7.1",
         "solana": f"{DOCKER_HUB}/anzaxyz/agave:v{SOLANA_VERSION}",
         "tempo": "ghcr.io/tempoxyz/tempo-localnet@sha256:86f199f161be85d3610d990e5bc2653ece29de3ee9c91e8c8e768cf2b8c05c3b",
@@ -69,7 +71,7 @@ class E2EImagesDefinitions:
         **LOCAL_IMAGES,
     }
     # Every third-party dependency has an explicit domestic counterpart.
-    # Local fixture outputs remain local in both network modes.
+    # Local setup outputs remain local in both network modes.
     _MIRRORED = {
         **_OFFICIAL,
         "dockerfile": f"{ALIYUN}/docker_dockerfile:1.7-amd64",
@@ -87,6 +89,8 @@ class E2EImagesDefinitions:
         "maven": f"{ALIYUN}/maven:3.9.9-eclipse-temurin-17",
         "postgres": f"{ALIYUN}/pgvector_pgvector:pg16",
         "jaeger": f"{ALIYUN}/jaegertracing_all-in-one:1.76.0",
+        "postgres-helm": f"{ALIYUN}/bitnamilegacy_postgresql:16.4.0-debian-12-r14",
+        "jaeger-helm": f"{ALIYUN}/jaegertracing_jaeger:2.23.0",
         "anvil": f"{ALIYUN}/foundry_anvil:1.7.1",
         "solana": f"{ALIYUN}/anza_solana:{SOLANA_VERSION}",
         "envoy": f"{ALIYUN}/envoyproxy_envoy:distroless-v1.36.4",
@@ -103,6 +107,8 @@ class E2EImagesDefinitions:
             for key in (
                 "postgres",
                 "jaeger",
+                "postgres-helm",
+                "jaeger-helm",
                 "anvil",
                 "solana",
                 "tempo",
@@ -177,9 +183,9 @@ class E2EImagesDefinitions:
             BUILD_ENV[f"E2E_{_owner}_{_language}_BUILD_IMAGE"] = _build
             BUILD_ENV[f"E2E_{_owner}_{_language}_RUNTIME_IMAGE"] = _runtime
         for _language, _name in (("go", "GOLANG"), ("java", "JAVA")):
-            BUILD_ENV[f"E2E_{_owner}_{_name}_PREBUILT_RUNTIME_IMAGE"] = (
-                f"{'payee' if _owner == 'MARKETPULSE' else 'payer'}-{_language}"
-            )
+            BUILD_ENV[
+                f"E2E_{_owner}_{_name}_PREBUILT_RUNTIME_IMAGE"
+            ] = f"{'payee' if _owner == 'MARKETPULSE' else 'payer'}-{_language}"
     del _owner, _language, _name, _build, _runtime
 
     @staticmethod

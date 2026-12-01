@@ -131,12 +131,12 @@ services:
     platform: ${E2E_IMAGE_PLATFORM:?required}
     network_mode: service:anvil
 
-  evm-fixture:
+  evm-setup:
     profiles: ["payer", "payee"]
     image: ${E2E_EVM_IMAGE:?required}
     platform: ${E2E_IMAGE_PLATFORM:?required}
     network_mode: service:anvil
-    entrypoint: ["/usr/bin/bash", "/fixture/deploy.sh"]
+    entrypoint: ["/usr/bin/bash", "/setup/deploy.sh"]
     environment:
       E2E_EVM_RPC_URL: ${E2E_EVM_RPC_URL:-http://127.0.0.1:8545}
       E2E_EVM_DEPLOYER_PRIVATE_KEY: ${E2E_EVM_DEPLOYER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
@@ -153,7 +153,7 @@ services:
       E2E_EVM_USDC_ADDRESS: ${E2E_EVM_USDC_ADDRESS:-0x5FbDB2315678afecb367f032d93F642f64180aa3}
       E2E_EVM_PAYER_INITIAL_USDC: "${E2E_EVM_PAYER_INITIAL_USDC:-1000000000000}"
     volumes:
-      - ./deploy/evm/source:/fixture:ro
+      - ./deploy/evm/source:/setup:ro
     depends_on:
       anvil:
         condition: service_healthy
@@ -166,12 +166,12 @@ services:
     entrypoint: ["solana-test-validator"]
     command:
       - --rpc-port=8899
-      - --faucet-port=8900
+      - --faucet-port=9900
       - --ledger=/tmp/solana-ledger
       - --reset
     ports:
       - "127.0.0.1:${E2E_SOLANA_RPC_PORT:-28899}:8899"
-      - "127.0.0.1:${E2E_SOLANA_FAUCET_PORT:-28900}:8900"
+      - "127.0.0.1:${E2E_SOLANA_FAUCET_PORT:-28900}:9900"
     tmpfs:
       - /tmp/solana-ledger:size=512m
     # Agave 3.x uses io_uring for its ledger. The local Podman/Docker default
@@ -255,7 +255,7 @@ services:
     depends_on:
       anvil:
         condition: service_healthy
-      evm-fixture:
+      evm-setup:
         condition: service_completed_successfully
     healthcheck:
       test:
@@ -286,7 +286,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      evm-fixture:
+      evm-setup:
         condition: service_completed_successfully
     restart: "no"
 

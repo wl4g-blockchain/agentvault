@@ -79,7 +79,7 @@ spec:
             initialDelaySeconds: {{ .Values.probe.initialDelaySeconds }}
             periodSeconds: {{ .Values.probe.periodSeconds }}
 {{- end }}
-{{- if or .Values.config.enabled .Values.persistence.enabled .Values.fixture.enabled }}
+{{- if or .Values.config.enabled .Values.persistence.enabled .Values.setup.enabled }}
           volumeMounts:
 {{- if .Values.config.enabled }}
             - { name: config, mountPath: {{ .Values.config.mountPath | quote }}, subPath: {{ .Values.config.key | quote }}, readOnly: true }
@@ -87,14 +87,14 @@ spec:
 {{- if .Values.persistence.enabled }}
             - { name: data, mountPath: {{ .Values.persistence.mountPath | quote }} }
 {{- end }}
-{{- if .Values.fixture.enabled }}
-            - { name: fixture-script, mountPath: /fixture/deploy.sh, subPath: deploy.sh, readOnly: true }
-            - { name: fixture-artifacts, mountPath: /fixture/artifacts, readOnly: true }
+{{- if .Values.setup.enabled }}
+            - { name: setup-script, mountPath: /setup/deploy.sh, subPath: deploy.sh, readOnly: true }
+            - { name: setup-artifacts, mountPath: /setup/artifacts, readOnly: true }
 {{- end }}
 {{- end }}
           resources:
 {{ toYaml .Values.resources | indent 12 }}
-{{- if or .Values.config.enabled .Values.persistence.enabled .Values.fixture.enabled }}
+{{- if or .Values.config.enabled .Values.persistence.enabled .Values.setup.enabled }}
       volumes:
 {{- if .Values.config.enabled }}
         - name: config
@@ -104,11 +104,11 @@ spec:
         - name: data
           emptyDir: {}
 {{- end }}
-{{- if .Values.fixture.enabled }}
-        - name: fixture-script
-          configMap: { name: {{ .Values.fixture.scriptConfigMap | quote }} }
-        - name: fixture-artifacts
-          configMap: { name: {{ .Values.fixture.artifactsConfigMap | quote }} }
+{{- if .Values.setup.enabled }}
+        - name: setup-script
+          configMap: { name: {{ .Values.setup.scriptConfigMap | quote }} }
+        - name: setup-artifacts
+          configMap: { name: {{ .Values.setup.artifactsConfigMap | quote }} }
 {{- end }}
 {{- end }}
 {{- if .Values.config.enabled }}

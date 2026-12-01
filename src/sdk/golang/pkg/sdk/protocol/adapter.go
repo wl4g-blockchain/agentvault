@@ -74,8 +74,23 @@ type A2AAdapter interface {
 	PresentedA2ACredential(map[string]any, int64) (any, error)
 	A2AStripCredential(map[string]any) error
 	A2APaymentRequired(*model.PaymentChallenge, *a2a.Task, bool) (MCPPaymentRequired, error)
-	A2AInjectReceipt(map[string]any, *model.PaymentChallenge, *model.SettledIncomingPayment, int64) error
+	A2AVerified(*a2a.Task) (*a2a.Task, error)
+	A2AValidateResponse(map[string]any, *a2a.Task, int64) error
+	A2AInjectReceipt(map[string]any, *model.PaymentChallenge, *model.SettledIncomingPayment, int64, ...*a2a.Task) error
 	A2AMerchantEvidence(map[string]any, int64) (*MerchantEvidence, error)
+}
+
+func (registry *Registry) ValidateA2AResponse(message map[string]any, previous *a2a.Task, limit int64) error {
+	for _, name := range registry.priority {
+		adapter, err := registry.A2A(name)
+		if err != nil {
+			return err
+		}
+		if err := adapter.A2AValidateResponse(message, previous, limit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // a2aWire validates carrier objects with the official SDK while preserving

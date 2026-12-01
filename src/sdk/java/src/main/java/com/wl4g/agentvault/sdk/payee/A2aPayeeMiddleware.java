@@ -2,19 +2,47 @@ package com.wl4g.agentvault.sdk.payee;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-
-import io.a2a.server.tasks.TaskStore;
-import io.a2a.spec.*;
 import com.wl4g.agentvault.sdk.model.A2a;
 import com.wl4g.agentvault.sdk.model.Base.PaymentChallenge;
 import com.wl4g.agentvault.sdk.model.Payee.SettledIncomingPayment;
 import com.wl4g.agentvault.sdk.protocol.*;
 
+import io.a2a.server.tasks.TaskStore;
+import io.a2a.spec.*;
+
 import java.util.*;
 
 /** Composes the application's upstream TaskStore; never owns a second task database. */
 public final class A2aPayeeMiddleware {
-    public record Call(A2a.Call message, Task task, TaskStore store, JsonNode credential) {
+    public static final class Call {
+        private final A2a.Call message;
+        private Task task;
+        private final TaskStore store;
+        private final JsonNode credential;
+
+        public Call(A2a.Call message, Task task, TaskStore store, JsonNode credential) {
+            this.message = message;
+            this.task = task;
+            this.store = store;
+            this.credential = credential;
+        }
+
+        public A2a.Call message() {
+            return message;
+        }
+
+        public Task task() {
+            return task;
+        }
+
+        public TaskStore store() {
+            return store;
+        }
+
+        public JsonNode credential() {
+            return credential;
+        }
+
         public JsonNode id() {
             return message.id();
         }
@@ -112,7 +140,7 @@ public final class A2aPayeeMiddleware {
         }
         task = A2a.JSON.convertValue(value, Task.class);
         call.bind(task);
-        store.save(task);
+        store.save(A2a.JSON.convertValue(A2a.JSON.valueToTree(task), Task.class));
         return new Call(call, task, store, credential == null ? null : credential.value());
     }
 
@@ -122,16 +150,91 @@ public final class A2aPayeeMiddleware {
                 protocols
                         .get(challenge.protocol())
                         .a2aPaymentRequired(challenge, call.task(), rejected);
-        if (wire.result() != null)
-            persist(call, A2a.task(A2a.JSON.createObjectNode().set("result", wire.result())));
+        if (wire.result() != null) {
+            boolean accepted =
+                    Boolean.TRUE.equals(
+                            call.task().getMetadata().get("agentvault.payment.execution_accepted"));
+            if (!accepted || rejected) {
+                var result = A2a.object(wire.result().deepCopy());
+                if (accepted)
+                    A2a.object(result.get("status"))
+                            .put(
+                                    "state",
+                                    A2a.JSON.valueToTree(call.task()).at("/status/state").asText());
+                persist(call, A2a.task(A2a.JSON.createObjectNode().set("result", result)));
+            }
+        }
         return wire;
+    }
+
+    public Call executing(
+            Call call, com.wl4g.agentvault.sdk.model.Payee.PaymentVerification verification) {
+        var metadata = call.task().getMetadata();
+        var previous = metadata.get("agentvault.payment.execution_hash");
+        if (previous != null && !previous.equals(verification.intent().requestHash()))
+            throw new IllegalArgumentException("A2A execution belongs to another request");
+        if (previous == null
+                && List.of("completed", "failed", "canceled", "rejected")
+                        .contains(A2a.JSON.valueToTree(call.task()).at("/status/state").asText()))
+            throw new IllegalArgumentException("terminal A2A Task has no execution binding");
+        if (previous != null
+                && (Boolean.TRUE.equals(metadata.get("agentvault.payment.execution_accepted"))
+                        || List.of("completed", "failed", "canceled", "rejected")
+                                .contains(
+                                        A2a.JSON
+                                                .valueToTree(call.task())
+                                                .at("/status/state")
+                                                .asText()))) return call;
+        var task = protocols.get(verification.intent().protocol()).a2aVerified(call.task());
+        var value = A2a.object(A2a.JSON.valueToTree(task));
+        if (!value.hasNonNull("metadata")) value.putObject("metadata");
+        var meta = A2a.object(value.get("metadata"));
+        meta.put("agentvault.payment.execution_hash", verification.intent().requestHash());
+        meta.put("agentvault.payment.execution_accepted", false);
+        task = A2a.JSON.convertValue(value, Task.class);
+        call.task = A2a.JSON.convertValue(A2a.JSON.valueToTree(task), Task.class);
+        persist(call, task);
+        return call;
+    }
+
+    public boolean accepted(Call call, JsonNode raw) {
+        var message = A2a.response(raw, call.id());
+        if (message.has("error")) return false;
+        var task = A2a.task(message);
+        call.message().bind(task);
+        protocols.a2aValidateResponse(message, call.task());
+        var meta = taskMetadata(call, task);
+        boolean accepted =
+                List.of("submitted", "working", "completed")
+                        .contains(message.at("/result/status/state").asText());
+        if (accepted) meta.put("agentvault.payment.execution_accepted", true);
+        var value = A2a.object(A2a.JSON.valueToTree(task));
+        value.set("metadata", A2a.JSON.valueToTree(meta));
+        task = A2a.JSON.convertValue(value, Task.class);
+        call.task = A2a.JSON.convertValue(A2a.JSON.valueToTree(task), Task.class);
+        persist(call, task);
+        return accepted;
+    }
+
+    private Map<String, Object> taskMetadata(Call call, Task task) {
+        var result = new LinkedHashMap<String, Object>();
+        if (task.getMetadata() != null) result.putAll(task.getMetadata());
+        var trusted = call.task().getMetadata();
+        for (var item : result.entrySet())
+            if (item.getKey().startsWith("agentvault.payment.")
+                    && (!trusted.containsKey(item.getKey())
+                            || !Objects.equals(item.getValue(), trusted.get(item.getKey()))))
+                throw new IllegalArgumentException("handler changed payment scope");
+        trusted.forEach(
+                (key, value) -> {
+                    if (key.startsWith("agentvault.payment.")) result.put(key, value);
+                });
+        return result;
     }
 
     public ObjectNode receipt(
             Call call, JsonNode raw, PaymentChallenge challenge, SettledIncomingPayment payment) {
         var message = A2a.response(raw, call.id());
-        if (protocols.a2aEvidence(message, core.config().maxBodyBytes()) != null)
-            throw new IllegalArgumentException("handler supplied payment receipt");
         if (message.has("error")) {
             var task = A2a.object(A2a.JSON.valueToTree(call.task()));
             var status = task.putObject("status");
@@ -150,7 +253,16 @@ public final class A2aPayeeMiddleware {
             message.set("result", task);
         }
         call.message().bind(A2a.task(message));
-        protocols.get(payment.receipt().protocol()).a2aInjectReceipt(message, challenge, payment);
+        protocols
+                .get(payment.receipt().protocol())
+                .a2aInjectReceipt(message, challenge, payment, call.task());
+        protocols.a2aEvidence(message, core.config().maxBodyBytes());
+        if (Boolean.TRUE.equals(
+                call.task().getMetadata().get("agentvault.payment.execution_accepted"))) {
+            var task = A2a.object(message.get("result"));
+            if (!task.hasNonNull("metadata")) task.putObject("metadata");
+            A2a.object(task.get("metadata")).put("agentvault.payment.execution_accepted", true);
+        }
         persist(call, A2a.task(message));
         return message;
     }
@@ -159,14 +271,7 @@ public final class A2aPayeeMiddleware {
         if (!call.task().getId().equals(task.getId())
                 || !call.task().getContextId().equals(task.getContextId()))
             throw new IllegalArgumentException("A2A response changed task/context");
-        var meta = new LinkedHashMap<String, Object>();
-        if (task.getMetadata() != null) meta.putAll(task.getMetadata());
-        for (String key : SCOPE) {
-            Object value = call.task().getMetadata().get(key);
-            if (meta.containsKey(key) && !Objects.equals(value, meta.get(key)))
-                throw new IllegalArgumentException("handler changed payment scope");
-            meta.put(key, value);
-        }
+        var meta = taskMetadata(call, task);
         call.store()
                 .save(
                         new Task(
