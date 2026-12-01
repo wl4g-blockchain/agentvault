@@ -168,17 +168,31 @@ class LayoutImagesTest(unittest.TestCase):
             "authguard.enabled=false",
         ]
         objects = list(yaml.safe_load_all(subprocess.check_output(command, text=True)))
-        deployments = {
+        workloads = {
             item["metadata"]["name"]: item
             for item in objects
-            if item and item["kind"] == "Deployment"
+            if item and item["kind"] in {"Deployment", "StatefulSet"}
         }
-        for name in ("postgres", "redis", "jaeger"):
-            deployment = deployments[f"review-{name}"]
-            self.assertEqual(deployment["metadata"]["namespace"], "review")
-        pg = deployments["review-postgres"]["spec"]["template"]["spec"]
+        for name, kind in (
+            ("postgres", "StatefulSet"),
+            ("redis-master", "StatefulSet"),
+            ("jaeger", "Deployment"),
+        ):
+            workload = workloads[f"review-{name}"]
+            self.assertEqual(workload["kind"], kind)
+            self.assertEqual(workload["metadata"].get("namespace", "review"), "review")
+        postgres = workloads["review-postgres"]
         self.assertEqual(
-            pg["volumes"][0]["persistentVolumeClaim"]["claimName"], "review-postgres"
+            [
+                claim["metadata"]["name"]
+                for claim in postgres["spec"]["volumeClaimTemplates"]
+            ],
+            ["data"],
+        )
+        pg = postgres["spec"]["template"]["spec"]
+        self.assertIn(
+            {"name": "data", "mountPath": "/bitnami/postgresql"},
+            pg["containers"][0]["volumeMounts"],
         )
         password = next(
             env
@@ -198,8 +212,10 @@ class LayoutImagesTest(unittest.TestCase):
         names = {item["metadata"]["name"] for item in disabled if item}
         self.assertTrue(
             all(
-                f"review-{name}" not in names
-                for name in ("postgres", "redis", "jaeger")
+                not name.startswith(
+                    ("review-postgres", "review-redis", "review-jaeger")
+                )
+                for name in names
             )
         )
         self.assertIn("http://external-otel:4317", str(disabled))
@@ -208,7 +224,18 @@ class LayoutImagesTest(unittest.TestCase):
         for component in Project.PRODUCTION_MIDDLEWARE:
             self.assertFalse((Project.DEPLOY_ROOT / component).exists())
             chart = Project.component_chart(component)
-            self.assertEqual(chart, Project.REPOSITORY_ROOT / "deploy/helm" / component)
+            self.assertEqual(chart.parent, Project.AGENTVAULT_CHART / "charts")
+            self.assertEqual(chart.suffix, ".tgz")
+            self.assertTrue(chart.is_file())
+            self.assertFalse(chart.is_symlink())
+            metadata = yaml.safe_load(Project.chart_text(chart, "Chart.yaml"))
+            self.assertEqual(
+                metadata["name"],
+                "postgresql" if component == "postgres" else component,
+            )
+            self.assertEqual(
+                chart.name, f'{metadata["name"]}-{metadata["version"]}.tgz'
+            )
             rendered = subprocess.check_output(
                 [
                     "helm",
@@ -225,12 +252,30 @@ class LayoutImagesTest(unittest.TestCase):
             objects = [item for item in yaml.safe_load_all(rendered) if item]
             self.assertTrue(
                 all(
-                    item["metadata"]["namespace"] == "e2e-agentvault-infra-system"
+                    item["metadata"].get("namespace", "e2e-agentvault-infra-system")
+                    == "e2e-agentvault-infra-system"
                     for item in objects
                 )
             )
             self.assertTrue(
-                all(item["metadata"]["name"] == component for item in objects)
+                all(item["metadata"]["name"].startswith(component) for item in objects)
+            )
+            workloads = [
+                item
+                for item in objects
+                if item["kind"] in {"Deployment", "StatefulSet"}
+            ]
+            self.assertEqual(len(workloads), 1)
+            self.assertEqual(workloads[0]["metadata"]["name"], component)
+            self.assertFalse(workloads[0]["spec"].get("volumeClaimTemplates"))
+            self.assertFalse(
+                any(
+                    "persistentVolumeClaim" in volume
+                    for item in workloads
+                    for volume in (
+                        item["spec"]["template"]["spec"].get("volumes") or []
+                    )
+                )
             )
             self.assertFalse(
                 any(item["kind"] == "PersistentVolumeClaim" for item in objects)
