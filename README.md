@@ -1,187 +1,264 @@
 # AgentVault
 
-Enterprise payment infrastructure for autonomous AI agents.
+[![Build & Test](https://github.com/wl4g-blockchain/agentvault/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/wl4g-blockchain/agentvault/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
+[![x402](https://img.shields.io/badge/payments-x402%20v2-2563EB)](https://github.com/x402-foundation/x402)
+[![MPP](https://img.shields.io/badge/payments-MPP%20Tempo-6C5CE7)](https://github.com/tempoxyz/mpp-go)
+[![A2A](https://img.shields.io/badge/agents-A2A%200.3-2DD4BF)](https://github.com/google-agentic-commerce/a2a-x402)
+[![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-AgentVault is a Rust service that mediates both sides of machine payments:
+A Rust payment authorization and settlement platform for autonomous AI agents.
+Supports both outbound purchases and inbound collection, with policy-controlled
+wallet custody, approval, signing, and evidence-based accounting.
 
-- Payer / OUTBOUND: authorize a paid HTTP/MCP request, reserve budget, obtain approval when needed, sign an intent-bound credential, and reconcile settlement.
-- Payee / INBOUND: resolve a fixed Price, issue a 402 challenge, verify and settle an incoming credential through an external provider, then publish a trusted receipt.
+## Features
 
-Private keys and all financial state are stored only in PostgreSQL or SQLite. Keys use versioned AES-256-GCM envelope encryption with full UUID v4 nonces; Ledger rows are append-only. Memory/Redis caches contain only reconstructible or safely disposable short-lived coordination state and never decide budgets, approvals, idempotency, settlement, or balances.
+- **Outbound payments** — authorize purchases, select an eligible Wallet, reserve
+  budget, obtain approval when needed, and sign an Intent-bound Credential.
+- **Inbound collection** — resolve an authoritative Price, issue a Challenge,
+  verify payment, execute the business operation, and settle before response release.
+- **Payment protocols** — x402 v2 for EVM and Solana, MPP Tempo charge, and
+  HTTP/MCP/A2A integration. A2A supports nonstreaming 0.3 `message/send`.
+- **Policy and approval** — Client/Scenario ownership, directional limits,
+  shared-wallet hard limits, and approval grants consumed once for one Intent.
+- **Wallet custody** — versioned AES-256-GCM encrypted keys in SQL; business
+  applications receive constrained Credentials and retain no payment-wallet keys.
+- **Accounting and recovery** — append-only Ledger, independent settlement
+  evidence, persistent reconciliation, and idempotent retries under one `run_id`.
+- **Administration** — React operations Dashboard and `agentvault console` for
+  resources, approvals, public wallet metadata, and financial history.
+- **SDKs** — aligned Rust, Go, Python, TypeScript, and Java SDKs with one
+  `AgentVault` facade and native client/server adapters.
+- **Operations and verification** — PostgreSQL/SQLite, optional Redis,
+  Prometheus/OTel, Docker/Helm, and API/UI end-to-end suites.
 
 ## Architecture
 
-```text
-Flowgent / Sigbot / third-party agents
-        │ SDK: Rust / Go / Python / TypeScript / Java
-        ▼
-AuthGuard + Envoy (default, optional) ── HTTP identity and IAM
-        ▼
-AgentVault ── Scenario / Policy / Approval / Signer / Settlement / Ledger
-        ▼
-External x402 Facilitator / MPP Provider / fixed RPC endpoints
-```
+![AgentVault logical architecture and complete payment sequence](docs/architecture/assets/agentvault-logical-architecture.png)
 
-AgentVault does not implement login, OAuth2/OIDC, sessions, or an IAM policy engine. The standard Docker and Helm deployments put every HTTP payment and Admin API behind AuthGuard. An operator may explicitly disable that integration, in which case HTTP is open by design. SDK and browser callers use standard HTTP through that boundary. Approval decisions are HTTP operations checked against durable Scenario/Approver mappings; request bodies cannot claim either identity.
+[Physical deployment diagram](docs/architecture/assets/agentvault—physical-architecture.png)
 
-The resource hierarchy is:
+[Overview](docs/architecture/overview.md) · [中文](docs/architecture/overview_ZH.md)
 
-```text
-Client 1 ── N Scenario 1 ── N Policy 1 ── N Wallet
-                                      N ── 1 shared Wallet
-```
+[Design specification](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md) · [中文](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md)
 
-A wallet may be shared by multiple policies because enterprise scenarios can use one treasury wallet. Shared wallets require aggregate hard limits. Every policy has independent inbound and outbound per-payment, daily, approval-threshold, and approval-overage controls.
+[Responsibilities and financial invariants](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#specification) · [Implementation status](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#reference-implementation)
 
-Read the [architecture overview](docs/architecture/overview.md) for logical and physical diagrams, payment flows, domain invariants, custody boundaries, and deployment topology.
+[Payment lifecycle](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#numbered-calls) · [Security boundaries](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#security-considerations)
 
-## Repository layout
+AuthGuard and Envoy establish caller identity and API access. AgentVault owns
+payment policy, custody, signing, settlement, and accounting; SQL is the financial
+authority. Memory/Redis caches and telemetry do not decide payment state.
 
-```text
-src/          Rust service: apm, cache, cmd, config, controller, handler,
-              model, protocol, storage, utils
-migrations/   matching PostgreSQL and SQLite 001_init DDL/DML
-src/sdk/ Rust, Go, Python, TypeScript, and Java HTTP SDKs plus shared identity protocol assets
-web/          AgentVault operations dashboard
-deploy/       Grafana, Docker, and Helm deployment assets
-use-cases/    real MarketPulse/QuantStream multi-process payment E2E
-docs/         documentation index and bilingual architecture overview
-```
+The Payee SDK follows **verify → execute → settle**. Durable acceptance of an
+asynchronous Task completes execute; background fulfillment remains application-owned.
+Successful responses are released after settlement, and outbound accounting
+requires independent evidence. Applications retain their TaskStore and business
+idempotency under the original `run_id`.
 
-There is no public API-description directory. SDK source DTOs and cross-language contract tests are the supported client boundary.
+## Quick Start
 
-## Build and test
+### Requirements
 
-Rust builds are pinned by `rust-toolchain.toml` and `Cargo.lock`.
+- Rust 1.99.1 for the pinned local, CI, and container toolchain
+- Node.js 22+, Go 1.26+, JDK 21 with Maven, and Python 3.12 for SDK/UI builds and verification
+- Helm 3.17+ and Docker with Compose v2; Kubernetes for Helm deployment and Kubernetes E2E
+- Configured SQL, SecretRefs, payment adapters, and AuthGuard access for the selected deployment
+
+### Build and run
 
 ```bash
+git clone https://github.com/wl4g-blockchain/agentvault.git
+cd agentvault
+
+# Build the backend and all five client SDKs.
+make build
+
+# Build the React Dashboard.
+(cd web && npm ci && npm run build)
+
+# Start with operator-configured YAML and secret references.
+./target/release/agentvault --config /etc/agentvault/agentvault.yaml serve --role all
+```
+
+Start from [`etc/agentvault.yaml`](etc/agentvault.yaml). Enable the required
+Payer/Payee adapters and configure SQL, custody, and access before serving
+payments; both roles are disabled in the checked-in configuration. `--role`
+filters configured roles. See [configuration and secrets](#configuration-and-secrets).
+
+`make build-sdks` builds only SDK artifacts. Individual targets such as
+`make build-sdk-typescript` are also available. Use `CARGO_BUILD_JOBS=2` on shared
+development hosts; the Makefile checks both Rust target directories and cleans
+those exceeding 20 GiB before builds.
+
+### Test
+
+```bash
+# Rust workspace formatting, lint, and tests.
 make fmt-check
 make lint
-make test
-make build
-```
+make guard-target-size
+cargo test --workspace --all-targets --locked
 
-`make build` builds the release binary and every supported client SDK: Rust,
-Go, Python (wheel), TypeScript (JavaScript and declarations), and Java (JAR).
-Use `make build-sdks` to omit the server binary, or invoke an individual
-SDK target such as `make build-sdk-typescript`.
-
-The Makefile checks both Rust `target/` directories before every build and runs
-`cargo clean` if either exceeds 10 GiB.
-
-SDK checks:
-
-```bash
-(cd src/sdk/rust && cargo test --locked)
-(cd src/sdk/golang && go test ./...)
-(cd src/sdk/python && PYTHONPATH=. python3 -m unittest -v $(find tests -type f -name '*_test.py' | sort | sed 's#/#.#g;s#\.py$##'))
-(cd src/sdk/typescript && npm ci && npm test && npm run build)
-(cd src/sdk/java && mvn test)
-```
-
-Dashboard checks:
-
-```bash
+# Dashboard checks.
 (cd web && npm ci && npm test && npm run build)
-(cd use-cases/marketpulse-feed-subscription && \
-  python3 runner.py -s web --e2e-sdk-scope full \
-  --matrix-evidence-run <completed-matrix-run>)
 ```
 
-## Management console
-
-`agentvault console` opens the interactive administrator console; the same
-commands can be executed non-interactively. Catalog creation reuses the
-canonical resource importer, lifecycle changes reuse the storage/domain ports,
-approval decisions reuse the production approval state machine, and payment,
-approval, Ledger, and Event history is read-only.
+The [CI workflow](.github/workflows/ci.yml) defines the complete workspace, SDK,
+and Dashboard checks.
+Install the [reference application's dependencies](use-cases/marketpulse-feed-subscription/README.md)
+before running E2E:
 
 ```bash
-agentvault --config etc/agentvault.yaml console import resources/
-agentvault --config etc/agentvault.yaml console list client
-agentvault --config etc/agentvault.yaml console wallet create wallet.yaml
-agentvault --config etc/agentvault.yaml console wallet list
-agentvault --config etc/agentvault.yaml console wallet get wallet-id
+# Full five-language HTTP matrix and real Chromium/API journeys.
+python3 use-cases/marketpulse-feed-subscription/runner.py \
+  --scenario matrix,live-wallet --e2e-sdk-scope full --reuse-build
+
+# The same acceptance flow on Kubernetes.
+python3 use-cases/marketpulse-feed-subscription/runner.py \
+  --deployer kubernetes --scenario matrix,live-wallet \
+  --e2e-sdk-scope full --reuse-build
 ```
 
-Wallet custody intentionally has a narrower command surface than other
-catalog resources: only `create`, `list`, and `get` exist, and both read
-commands return public metadata only. There is no console or Dashboard command
-to reveal, export, update, rotate, disable, or delete an EOA private key. Once
-created, the encrypted key is available only to the runtime signer through the
-custody port; neither API serializes key material.
+The full EVM/MCP matrix contains 25 HTTP language pairs; the default Rust/Go
+scope contains 4. Solana, MPP Tempo, and A2A have separate scenarios and evidence.
+The runner retains the environment by default and generates timestamped reports.
+See the [MarketPulse/QuantStream reference application](use-cases/marketpulse-feed-subscription/README.md)
+for setup, protocol profiles, recovery checks, screenshots, and cleanup.
 
 ## Deployment
 
-The default Docker topology includes AuthGuard and Envoy:
+### Release artifacts
+
+| Artifact | OCI reference | Purpose |
+|---|---|---|
+| Runtime | `ghcr.io/wl4g-blockchain/agentvault:<version>` | `serve` and `console`; combined or independent Payer/Payee roles |
+| Web UI | `ghcr.io/wl4g-blockchain/agentvault-web:<version>` | Static React operations Dashboard |
+| Helm chart | `oci://ghcr.io/wl4g-blockchain/charts/agentvault:<version>` | Gateway, backend, Dashboard, and middleware dependencies |
+
+Linux AMD64 binary archives are available on the [Releases page](https://github.com/wl4g-blockchain/agentvault/releases).
+The [release workflow](.github/workflows/release.yml) publishes versioned artifacts
+after all builds succeed, then pulls them back for verification.
+
+![AgentVault physical deployment](docs/architecture/assets/agentvault—physical-architecture.png)
+
+### Install with Helm
+
+Prepare `agentvault-secrets` from the checked-in template before installation.
+Keep the bootstrap payload outside the checkout:
 
 ```bash
-cp deploy/docker/.env.example deploy/docker/.env
-${EDITOR:-vi} deploy/docker/.env
-docker compose --env-file deploy/docker/.env \
-  -f deploy/docker/docker-compose.yaml up -d
+umask 077
+export AGENTVAULT_NAMESPACE=agentvault
+export AGENTVAULT_SECRET_FILE="$PWD/../agentvault-secrets.env"
+cp deploy/helm/agentvault/bootstrap/agentvault-secret.env.example "$AGENTVAULT_SECRET_FILE"
+# Replace every placeholder with a production secret value.
+${EDITOR:-vi} "$AGENTVAULT_SECRET_FILE"
+deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
+  --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-For an intentionally open trusted network, use `docker-compose.open.yaml`. Helm provides the same default-on AuthGuard dependency under `deploy/helm/agentvault/`.
+The default AuthGuard dependency has its own Secret and bootstrap requirements.
+Configure it alongside AgentVault, including the matching context HMAC key, as
+described in the [Helm chart guide](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets).
 
-The checked-in service configuration is safe by default: both `agentvault.payer.enabled` and `agentvault.payee.enabled` are false. Production must provide SQL, Wallet KEKs, direction-specific adapters/Providers, the shared chain registry, and HTTP gateway access settings through operator-owned configuration and secret references.
-
-## Real E2E
-
-`use-cases/marketpulse-feed-subscription/` builds two business systems:
-
-- MarketPulse Payee: a free previous-day MCP news tool and a paid real-time tool.
-- QuantStream Payer: equivalent Rust, Go, Python, TypeScript, and Java ingestion services plus an administrator approval UI.
-
-The x402 SDK matrix uses PostgreSQL, the official x402 Facilitator, Anvil/E2EUSDC, AgentVault, the Payee, and one SDK process. It verifies 402 retry, HTTP authorization and signing, daily-limit approval, one-time grant consumption, EVM settlement, receipt/Ledger/transaction binding, exact facilitator gas accounting, and delivery recovery. An explicit x402 Solana gate runs the pinned upstream client/facilitator against a real local validator and proves exact SPL and lamport-fee conservation. A separate MPP gate uses the digest-pinned official Tempo localnet and an HTTP settlement boundary backed by the official MPP Rust SDK to verify a Vault-signed type-0x76 charge, verify/settle, lost-response recovery, one broadcast, receipt, and pathUSD conservation including gas.
-
-The five SDK protocol providers use x402 v2 for both HTTP (`PAYMENT-REQUIRED`, with compatible JSON-body parsing and conflict rejection) and MCP JSON-RPC (`structuredContent`/text challenges plus protocol-owned `_meta` credentials and receipts). MPP likewise supports HTTP and MCP through the official paymentauth wire types; a challenged payment header never overwrites an unrelated application Bearer token. Protocol-owned credential metadata is removed before the protected business handler runs.
+Then install an immutable chart version; this example uses release 3.0.1:
 
 ```bash
-python3 use-cases/marketpulse-feed-subscription/runner.py -s structure
-python3 use-cases/marketpulse-feed-subscription/runner.py -s infrastructure
-python3 use-cases/marketpulse-feed-subscription/runner.py -s payer
-python3 use-cases/marketpulse-feed-subscription/runner.py -s payee
-python3 use-cases/marketpulse-feed-subscription/runner.py -s full \
-  --payer-language rust --payee-language rust
-python3 use-cases/marketpulse-feed-subscription/runner.py -s mpp-tempo
-python3 use-cases/marketpulse-feed-subscription/runner.py -s x402-solana
-python3 use-cases/marketpulse-feed-subscription/runner.py -s matrix # simple: 8 cases
-python3 use-cases/marketpulse-feed-subscription/runner.py -s matrix \
-  --e2e-sdk-scope full # full: 25 HTTP cases
-python3 use-cases/marketpulse-feed-subscription/runner.py --cleanup
+export AGENTVAULT_VERSION=3.0.1
+helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/charts/agentvault \
+  --version "$AGENTVAULT_VERSION" \
+  --namespace "$AGENTVAULT_NAMESPACE" \
+  --set agentvault.backend.image.repository=ghcr.io/wl4g-blockchain/agentvault \
+  --set agentvault.frontend.image.repository=ghcr.io/wl4g-blockchain/agentvault-web \
+  --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 
-The x402 EVM language matrix, x402 Solana payment gate, and MPP Tempo charge gate produce separate immutable reports so one chain profile cannot mask another.
+For a single-host deployment, use the [Docker Compose topology](deploy/docker/README.md).
+Deployment profiles and role boundaries are defined in the
+[architecture specification](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#deployment).
+
+### Configuration and secrets
+
+The native configuration uses typed YAML with `snake_case` keys and
+`AGENTVAULT__...` scalar overrides: defaults < YAML < environment. Set a complex
+chart override with `--set-file agentvault.agentvault-config=agentvault.yaml`.
+
+Keep credentials, Wallet KEKs, recovery keys, and approval signing keys in the
+operator-managed Secret source. Runtime fields and SecretRefs are defined in
+[`etc/agentvault.yaml`](etc/agentvault.yaml); Kubernetes, GCP, AWS, and Vault
+bootstrap options are documented in the [Helm guide](deploy/helm/agentvault/README.md).
+
+PostgreSQL, Redis, and Jaeger reuse unmodified official archives under
+`deploy/helm/agentvault/charts/`. Existing services can replace the bundled
+instances through deployment switches. Health and metrics remain on the private
+management listener.
+
+## Administration and Integration
+
+### Configure payment resources and approval
+
+Manage **Client → Scenario → Policy → Wallet membership**, Prices, and Approvers
+through the Dashboard or console. Shared Wallets retain aggregate hard limits;
+approval decisions bind one Intent without changing long-term Policy.
+
+```bash
+agentvault --config /etc/agentvault/agentvault.yaml console import /path/to/resources
+agentvault --config /etc/agentvault/agentvault.yaml console list client
+agentvault --config /etc/agentvault/agentvault.yaml console list scenario
+agentvault --config /etc/agentvault/agentvault.yaml console wallet create wallet.yaml
+agentvault --config /etc/agentvault/agentvault.yaml console wallet list
+```
+
+The canonical [resource importer](deploy/helm/agentvault/README.md#import-declarative-payment-resources)
+is idempotent and validates drift. Wallet reads expose public metadata; custody
+keys remain available only to the runtime signing boundary.
+
+### Protect a business service
+
+Attach the Payer SDK to the purchasing client and the Payee SDK to the resource
+service. All five languages share the same protocol contracts and expose one
+`AgentVault` facade; framework adapters handle challenges, approved retries,
+verification context, and settlement receipts.
+
+Use the [SDK integration guide](src/sdk/README.md) for native adapters and A2A
+TaskStore ownership. Each application keeps durable execution and delivery state
+under the same `run_id`, including retries after confirmed payment.
+
+### Operations Dashboard
+
+The Dashboard covers payer/payee transactions, approvals, balances, Ledger,
+Clients, Scenarios, and public Wallet metadata. See the [Web guide](web/README.md)
+for local development, gateway routing, and encrypted wallet import.
+
+## Documentation
+
+- [Documentation index](docs/index.md) · [中文项目说明](README_ZH.md)
+- [Payment architecture specification](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md) · [中文](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md)
+- [Helm deployment](deploy/helm/agentvault/README.md) · [Docker Compose](deploy/docker/README.md)
+- [SDK integration](src/sdk/README.md)
+- [MarketPulse/QuantStream reference application](use-cases/marketpulse-feed-subscription/README.md) · [中文](use-cases/marketpulse-feed-subscription/README_CN.md)
+- [Architecture references](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md#references)
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+AgentVault is licensed under the [Apache License 2.0](LICENSE).
 
-The Rust server has `core`, `protocol`, `payer`, `payee` and `cmd` application crates.
-The independent framework crates live under `src/common/`: context/provider
-lifecycle, errors, macros, telemetry, audit logging and profilers. `core` owns
-configuration, request context, cache, management/APM integration, database bases
-and `modules/<domain>/{model,handler,storage}`. Service handlers, routes and SDKs
-keep their existing responsibilities.
+## Contact
 
-Configuration remains in `src/core/src/config/config.rs`, with conditional checks
-in `config/validation.rs`. The framework's generic Serde-tree environment overlay
-preserves nested map/array overrides and SecretRef exclusion. Domain SQL adapters
-compose `core::storage::postgres` or `core::storage::sqlite`; shared transaction
-internals follow their implementation directory. The application entry point
-uses the shared `ApplicationContext` while isolated hosts/tests can create an
-independent context. Provider shutdown follows HTTP/worker draining, in the
-established cache-before-SQL order.
+For questions, proposals, and support:
 
-With an operator-configured YAML and secrets, start the services independently:
+- **Issues:** [github.com/wl4g-blockchain/agentvault/issues](https://github.com/wl4g-blockchain/agentvault/issues)
 
-```sh
-agentvault --config /etc/agentvault/payer.yaml serve --role payer
-agentvault --config /etc/agentvault/payee.yaml serve --role payee
-```
+## Acknowledgments
 
-Use distinct API/management ports when both processes run on the same host.
-`serve` also supports the combined HTTP edge used by the isolated E2E stack.
-The payee-only startup path does not load wallet custody keys; reconciliation
-workers claim only their configured payment direction.
+AgentVault uses these open-source projects and standards:
+
+- [AuthGuard](https://github.com/wl4g/authguard) · [Envoy](https://www.envoyproxy.io/) · [Envoy Gateway](https://gateway.envoyproxy.io/)
+- [Tokio](https://tokio.rs/) · [Axum](https://github.com/tokio-rs/axum)
+- [x402](https://github.com/x402-foundation/x402) · [A2A x402 extension](https://github.com/google-agentic-commerce/a2a-x402) · [MPP Go](https://github.com/tempoxyz/mpp-go)
+- [Alloy](https://github.com/alloy-rs/alloy) · [Solana](https://solana.com/)
+- [SQLx](https://github.com/launchbadge/sqlx) · [PostgreSQL](https://www.postgresql.org/) · [Redis](https://redis.io/)
+- [React](https://react.dev/) · [Vite](https://vite.dev/)
+- [OpenTelemetry](https://opentelemetry.io/) · [Prometheus](https://prometheus.io/)

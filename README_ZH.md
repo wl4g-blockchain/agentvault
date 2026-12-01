@@ -1,154 +1,224 @@
 # AgentVault
 
-面向自主 AI Agent 的企业级双向机器支付基础设施。
+[![构建与测试](https://github.com/wl4g-blockchain/agentvault/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/wl4g-blockchain/agentvault/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
+[![x402](https://img.shields.io/badge/payments-x402%20v2-2563EB)](https://github.com/x402-foundation/x402)
+[![MPP](https://img.shields.io/badge/payments-MPP%20Tempo-6C5CE7)](https://github.com/tempoxyz/mpp-go)
+[![A2A](https://img.shields.io/badge/agents-A2A%200.3-2DD4BF)](https://github.com/google-agentic-commerce/a2a-x402)
+[![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-AgentVault 是一个 Rust 中间件，同时承载两类业务：
+面向自主 AI Agent 的 Rust 支付授权与结算平台。
+同时支持付款与收款，提供受策略约束的钱包托管、审批、签名和基于独立证据的会计记录。
 
-- Payer / OUTBOUND：购买付费 HTTP/MCP 服务，执行预算预留、超额审批、Intent 绑定签名和结算对账。
-- Payee / INBOUND：按固定 Price 对 HTTP Route/MCP Tool 收费，签发 402 Challenge，经外部 Provider 验证/结算并生成可信 Receipt。
+## 功能
 
-私钥和所有资金状态只保存在 PostgreSQL 或 SQLite。私钥采用 AES-256-GCM 信封加密、完整 UUID v4 Nonce 和不可变版本；Ledger 只追加。Memory/Redis 只缓存可重建数据，不能决定预算、审批、幂等、结算或余额。
+- **付款** — 授权业务采购，选择合规 Wallet，预留预算，按需审批并签发绑定 Intent 的 Credential。
+- **收款** — 解析权威 Price、生成 Challenge、验证付款、执行业务，结算后释放成功响应。
+- **支付协议** — x402 v2 的 EVM/Solana 支付、MPP Tempo charge，以及 HTTP/MCP/A2A 接入；A2A 支持非流式 0.3 `message/send`。
+- **策略与审批** — Client/Scenario 归属、双向限额、共享钱包硬限额，以及绑定单个 Intent、只消费一次的审批 Grant。
+- **钱包托管** — SQL 中的版本化 AES-256-GCM 加密密钥；业务应用只取得受约束 Credential，不持有支付钱包私钥。
+- **会计与恢复** — 只追加的 Ledger、独立结算证据、持久对账和沿用同一 `run_id` 的幂等重试。
+- **管理** — React 运维 Dashboard 与 `agentvault console`，覆盖资源、审批、钱包公开元数据和资金历史。
+- **SDK** — 对齐的 Rust、Go、Python、TypeScript、Java SDK，统一 `AgentVault` 入口与原生客户端/服务端适配器。
+- **运维与验证** — PostgreSQL/SQLite、可选 Redis、Prometheus/OTel、Docker/Helm，以及 API/UI 端到端验证。
 
-## 架构定位
+## 架构
 
-```text
-Flowgent / Sigbot / 第三方 Agent
-        │ Rust / Go / Python / TypeScript / Java SDK
-        ▼
-AuthGuard + Envoy（默认集成，可显式关闭）── HTTP 身份与 IAM
-        ▼
-AgentVault ── Scenario / Policy / Approval / Signer / Settlement / Ledger
-        ▼
-外部 x402 Facilitator / MPP Provider / 固定 RPC
-```
+![AgentVault 逻辑架构与完整支付时序](docs/architecture/assets/agentvault-logical-architecture.png)
 
-AgentVault 不实现登录、OAuth2/OIDC、会话和 IAM 策略引擎。标准 Docker/Helm 部署默认由 AuthGuard 保护所有 HTTP 支付和 Admin API；显式关闭后，HTTP 按设计完全开放。SDK 与浏览器统一通过标准 HTTP 调用；审批决策通过 HTTP 提交，并验证持久化 Scenario/Approver 映射，报文体不能自报审批身份。
+[物理部署图](docs/architecture/assets/agentvault—physical-architecture.png)
 
-资源关系为：
+[架构总览](docs/architecture/overview_ZH.md) · [English](docs/architecture/overview.md)
 
-```text
-Client 1 ── N Scenario 1 ── N Policy 1 ── N Wallet
-                                      N ── 1 共享 Wallet
-```
+[设计规范](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md) · [English](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md)
 
-同一 Wallet 可以被多个 Policy 共享，用于企业公共资金池；共享时必须设置 Wallet 聚合硬限额。Policy 对 INBOUND 与 OUTBOUND 分别设置单笔、每日、审批阈值和审批追加额度，收款侧同样可以防止资源超卖。
+[职责与资金不变量](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#specification) · [实现状态](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#reference-implementation)
 
-逻辑与物理架构图、支付流程、领域不变量、托管及部署边界见 [架构概览](docs/architecture/overview_ZH.md)。
+[支付生命周期](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#numbered-calls) · [安全边界](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#security-considerations)
 
-## 仓库结构
+AuthGuard 与 Envoy 负责可信调用身份和 API 访问；AgentVault 负责支付策略、托管、签名、结算和会计，SQL 是资金状态权威。Memory/Redis 缓存与遥测不参与资金判定。
 
-```text
-src/          Rust 服务：apm、cache、cmd、config、controller、handler、
-              model、protocol、storage、utils
-migrations/   PostgreSQL/SQLite 对齐的 001_init DDL/DML
-src/sdk/ Rust、Go、Python、TypeScript、Java HTTP SDK 与共享身份协议资产
-web/          AgentVault 运维 Dashboard
-deploy/       Grafana、Docker、Helm 部署资源
-use-cases/    MarketPulse/QuantStream 真实多进程支付 E2E
-docs/         文档导航与中英文架构概览
-```
+Payee SDK 遵循 **verify → execute → settle**。异步 Task 的持久化受理计为 execute，后台履约由应用负责。
+成功响应在结算后释放，付款方会计记录需要独立证据。应用沿用原始 `run_id`，保留自己的 TaskStore、业务执行和交付幂等状态。
 
-项目不维护对外 API 描述目录。多语言 SDK 的强类型 DTO 和契约测试是客户端调用边界。
+## 快速开始
 
-## 构建与测试
+### 环境要求
+
+- Rust 1.99.1，与本地、CI 和容器固定工具链一致
+- Node.js 22+、Go 1.26+、JDK 21 与 Maven、Python 3.12，用于 SDK/UI 构建和验证
+- Helm 3.17+、Docker 与 Compose v2；Helm 部署和 Kubernetes E2E 需要 Kubernetes
+- 为所选部署准备 SQL、SecretRef、支付适配器和 AuthGuard 访问配置
+
+### 构建与运行
 
 ```bash
+git clone https://github.com/wl4g-blockchain/agentvault.git
+cd agentvault
+
+# 构建后端与全部五语言 SDK。
+make build
+
+# 构建 React Dashboard。
+(cd web && npm ci && npm run build)
+
+# 使用运营方配置的 YAML 与密钥引用启动。
+./target/release/agentvault --config /etc/agentvault/agentvault.yaml serve --role all
+```
+
+从 [`etc/agentvault.yaml`](etc/agentvault.yaml) 开始配置。在承载支付前，启用所需 Payer/Payee 适配器，并准备 SQL、托管和访问配置。
+仓库 YAML 默认关闭两个角色，`--role` 只筛选已配置角色。详见[配置与密钥](#配置与密钥)。
+
+`make build-sdks` 仅构建 SDK，也可使用 `make build-sdk-typescript` 等单语言目标。
+共享开发宿主机建议使用 `CARGO_BUILD_JOBS=2`；Makefile 会在构建前检查两个 Rust target 目录，超过 20 GiB 时清理。
+
+### 测试
+
+```bash
+# Rust 工作区格式、静态检查与测试。
 make fmt-check
 make lint
-make test
-make build
-```
+make guard-target-size
+cargo test --workspace --all-targets --locked
 
-`make build` 会构建 release 服务端二进制及全部客户端 SDK：Rust、Go、Python
-（wheel）、TypeScript（JavaScript 和类型声明）以及 Java（JAR）。如只需 SDK，使用
-`make build-sdks`；也可执行单个目标，例如 `make build-sdk-typescript`。
-
-Makefile 会在每次 Rust 构建前检查两个 `target/` 目录，任一目录超过 10 GiB 时执行
-`cargo clean`。
-
-多语言 SDK：
-
-```bash
-(cd src/sdk/rust && cargo test --locked)
-(cd src/sdk/golang && go test ./...)
-(cd src/sdk/python && PYTHONPATH=. python3 -m unittest -v $(find tests -type f -name '*_test.py' | sort | sed 's#/#.#g;s#\.py$##'))
-(cd src/sdk/typescript && npm ci && npm test && npm run build)
-(cd src/sdk/java && mvn test)
-```
-
-Dashboard：
-
-```bash
+# Dashboard 检查。
 (cd web && npm ci && npm test && npm run build)
-(cd use-cases/marketpulse-feed-subscription && \
-  python3 runner.py -s web --e2e-sdk-scope full \
-  --matrix-evidence-run <已完成的Matrix运行目录>)
 ```
+
+工作区、SDK 和 Dashboard 的完整检查以 [CI 流水线](.github/workflows/ci.yml)为准。
+执行 E2E 前，按[参考应用说明](use-cases/marketpulse-feed-subscription/README_CN.md)安装依赖：
+
+```bash
+# 完整五语言 HTTP 矩阵与真实 Chromium/API 旅程。
+python3 use-cases/marketpulse-feed-subscription/runner.py \
+  --scenario matrix,live-wallet --e2e-sdk-scope full --reuse-build
+
+# 在 Kubernetes 执行相同验收流程。
+python3 use-cases/marketpulse-feed-subscription/runner.py \
+  --deployer kubernetes --scenario matrix,live-wallet \
+  --e2e-sdk-scope full --reuse-build
+```
+
+完整 EVM/MCP 矩阵包含 25 组 HTTP 语言组合，默认 Rust/Go 范围为 4 组。
+Solana、MPP Tempo 和 A2A 使用独立场景与证据。Runner 默认保留环境并生成时间戳报告。
+环境准备、协议配置、恢复检查、截图和清理方式见 [MarketPulse/QuantStream 参考应用](use-cases/marketpulse-feed-subscription/README_CN.md)。
 
 ## 部署
 
-默认 Docker 拓扑集成 AuthGuard 与 Envoy：
+### 发布产物
+
+| 产物 | OCI 地址 | 用途 |
+|---|---|---|
+| Runtime | `ghcr.io/wl4g-blockchain/agentvault:<version>` | `serve`、`console`；组合或独立的 Payer/Payee 角色 |
+| Web UI | `ghcr.io/wl4g-blockchain/agentvault-web:<version>` | 静态 React 运维 Dashboard |
+| Helm Chart | `oci://ghcr.io/wl4g-blockchain/charts/agentvault:<version>` | 网关、后端、Dashboard 和中间件依赖 |
+
+Linux AMD64 二进制压缩包见 [Releases](https://github.com/wl4g-blockchain/agentvault/releases)。
+[发布流水线](.github/workflows/release.yml) 在全部构建成功后发布版本产物，再拉回验证。
+
+![AgentVault 物理部署](docs/architecture/assets/agentvault—physical-architecture.png)
+
+### 使用 Helm 安装
+
+安装前，从仓库模板准备 `agentvault-secrets`，将密钥载荷保存在仓库外：
 
 ```bash
-cp deploy/docker/.env.example deploy/docker/.env
-${EDITOR:-vi} deploy/docker/.env
-docker compose --env-file deploy/docker/.env \
-  -f deploy/docker/docker-compose.yaml up -d
+umask 077
+export AGENTVAULT_NAMESPACE=agentvault
+export AGENTVAULT_SECRET_FILE="$PWD/../agentvault-secrets.env"
+cp deploy/helm/agentvault/bootstrap/agentvault-secret.env.example "$AGENTVAULT_SECRET_FILE"
+# 将全部占位符替换为生产密钥值。
+${EDITOR:-vi} "$AGENTVAULT_SECRET_FILE"
+deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
+  --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-隔离可信网络可明确选择 `docker-compose.open.yaml`。Helm Chart 位于 `deploy/helm/agentvault/`，同样默认启用 AuthGuard 依赖。
+默认启用的 AuthGuard 依赖有独立 Secret 与初始化要求，需同时完成其配置，并对齐双方的 context HMAC 密钥。
+详见 [Helm 指南](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets)。
 
-仓库配置默认关闭 `agentvault.payer.enabled` 与 `agentvault.payee.enabled`。生产必须由运营方提供 SQL、Wallet KEK、按方向独立的协议/Provider、共享链注册表以及 HTTP 网关配置与 SecretRef。
-
-## 真实 E2E
-
-`use-cases/marketpulse-feed-subscription/` 从零构建两个业务系统：
-
-- MarketPulse Payee：免费昨日新闻 MCP Tool 与付费实时新闻 Tool。
-- QuantStream Payer：逻辑等价的 Rust、Go、Python、TypeScript、Java 采集服务和管理员审批 UI。
-
-x402 SDK 矩阵使用 PostgreSQL、官方 x402 Facilitator、Anvil/E2EUSDC、AgentVault、Payee 和 SDK 进程，验证 402 重试、HTTP 授权与签名、日限额审批、一次性 Grant、EVM 结算、Receipt/Ledger/交易绑定、Facilitator 精确 Gas 与交付恢复。显式 x402 Solana 门禁让固定版本的上游 client/facilitator 访问真实本地 Validator，并验证 SPL 与 Lamport 手续费精确守恒。独立 MPP 门禁使用固定镜像摘要的官方 Tempo localnet 和由官方 MPP Rust SDK 支撑的 HTTP 结算边界，验证 Vault 签名 type-0x76 charge、verify/settle、丢响应恢复、单次广播、回执及包含 Gas 的 pathUSD 守恒。
-
-五种 SDK 的协议 Provider 均以 x402 v2 处理 HTTP（`PAYMENT-REQUIRED`，兼容 JSON body 且冲突即拒绝）和 MCP JSON-RPC（`structuredContent`/文本 Challenge 及协议自有 `_meta` 凭据/回执）。MPP 同样通过官方 paymentauth wire 类型覆盖 HTTP 与 MCP；付款认证头不得覆盖无关的业务 Bearer。进入受保护业务 Handler 前会移除协议自有付款凭据元数据。
+随后安装固定版本 Chart，以下以发布版本 3.0.1 为例：
 
 ```bash
-python3 use-cases/marketpulse-feed-subscription/runner.py -s structure
-python3 use-cases/marketpulse-feed-subscription/runner.py -s infrastructure
-python3 use-cases/marketpulse-feed-subscription/runner.py -s payer
-python3 use-cases/marketpulse-feed-subscription/runner.py -s payee
-python3 use-cases/marketpulse-feed-subscription/runner.py -s full \
-  --payer-language rust --payee-language rust
-python3 use-cases/marketpulse-feed-subscription/runner.py -s mpp-tempo
-python3 use-cases/marketpulse-feed-subscription/runner.py -s x402-solana
-python3 use-cases/marketpulse-feed-subscription/runner.py -s matrix # simple：8 组
-python3 use-cases/marketpulse-feed-subscription/runner.py -s matrix \
-  --e2e-sdk-scope full # full：50 组
+export AGENTVAULT_VERSION=3.0.1
+helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/charts/agentvault \
+  --version "$AGENTVAULT_VERSION" \
+  --namespace "$AGENTVAULT_NAMESPACE" \
+  --set agentvault.backend.image.repository=ghcr.io/wl4g-blockchain/agentvault \
+  --set agentvault.frontend.image.repository=ghcr.io/wl4g-blockchain/agentvault-web \
+  --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 
-x402 EVM 五语言矩阵、x402 Solana 支付门禁与 MPP Tempo charge 门禁分别生成不可变报告，避免一条链路掩盖另一条链路的问题。
+单机部署见 [Docker Compose 拓扑](deploy/docker/README.md)。部署模式与角色边界见[架构规范](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#deployment)。
 
-## License
+### 配置与密钥
 
-Apache-2.0，见 [LICENSE](LICENSE)。
+原生配置采用强类型 YAML、`snake_case` 字段和 `AGENTVAULT__...` 标量覆盖，优先级为 defaults < YAML < environment。
+复杂 Chart 配置通过 `--set-file agentvault.agentvault-config=agentvault.yaml` 提供。
 
-Rust 服务端由 `core`、`protocol`、`payer`、`payee`、`cmd` 五个应用 crate 组成。
-`src/common/` 包含独立的 context/provider 生命周期、error、macro、makestruct、
-telemetry、audit-log、mem-prof、pprof 框架库。`core` 按标杆结构组织配置、请求上下文、
-缓存、management/APM、数据库基类和 `modules/<domain>/{model,handler,storage}`。
-付款/收款 handler、HTTP routes 和多语言 SDK 的职责保持原样。
+凭据、Wallet KEK、恢复密钥和审批签名密钥归运营方 Secret 源管理。
+运行时字段与 SecretRef 见 [`etc/agentvault.yaml`](etc/agentvault.yaml)，Kubernetes、GCP、AWS、Vault 初始化选项见 [Helm 指南](deploy/helm/agentvault/README.md)。
 
-配置仍集中在 `src/core/src/config/config.rs`，条件和跨字段校验归 `config/validation.rs`。
-通用 Serde 配置树环境覆盖由框架 context 库提供，保留 map/数组覆盖和 SecretRef 排除。
-领域仓库组合 `core::storage::postgres` 或 `core::storage::sqlite`，共享事务内部文件
-跟随实现层级组织。入口使用统一 `ApplicationContext`；测试使用独立上下文。停机仍先
-排空 HTTP/worker，再依次关闭缓存和 SQL，不额外启用提前关闭资源的信号钩子。
+PostgreSQL、Redis、Jaeger 复用 `deploy/helm/agentvault/charts/` 下的未修改官方压缩包。
+已有服务可通过部署开关替换内置实例。健康与指标接口保留在私有 management 监听器。
 
-准备好各自的 YAML、SecretRef 和监听端口后，可分别运行：
+## 管理与集成
 
-```sh
-agentvault --config /etc/agentvault/payer.yaml serve --role payer
-agentvault --config /etc/agentvault/payee.yaml serve --role payee
+### 配置支付资源与审批
+
+通过 Dashboard 或控制台管理 **Client → Scenario → Policy → Wallet membership**、Price 和 Approver。
+共享 Wallet 保留聚合硬限额，审批只绑定一个 Intent，不改写长期 Policy。
+
+```bash
+agentvault --config /etc/agentvault/agentvault.yaml console import /path/to/resources
+agentvault --config /etc/agentvault/agentvault.yaml console list client
+agentvault --config /etc/agentvault/agentvault.yaml console list scenario
+agentvault --config /etc/agentvault/agentvault.yaml console wallet create wallet.yaml
+agentvault --config /etc/agentvault/agentvault.yaml console wallet list
 ```
 
-同一宿主机上的两个进程应使用不同的 API/管理端口。`serve` 同时支持 E2E 使用的共享
-HTTP 入口；仅启动 payee 时不加载钱包托管密钥，对账 worker 按付款方向领取任务。
+[规范资源导入器](deploy/helm/agentvault/README.md#import-declarative-payment-resources) 支持幂等重放并校验配置漂移。
+钱包查询仅暴露公开元数据，托管密钥仅供运行时受约束签名边界使用。
+
+### 保护业务服务
+
+在购买方客户端接入 Payer SDK，在资源服务接入 Payee SDK。
+五种语言共享协议契约和统一的 `AgentVault` 入口，原生适配器处理 Challenge、授权后的重试、验证上下文与结算回执。
+
+适配器与 A2A TaskStore 归属见 [SDK 接入指南](src/sdk/README.md)。应用沿用同一 `run_id`，持久化自己的执行和交付状态，包括确认付款后的重试。
+
+### 运维 Dashboard
+
+Dashboard 覆盖付款/收款交易、审批、余额、Ledger、Client、Scenario 和 Wallet 公开元数据。
+本地开发、网关路由与钱包加密导入见 [Web 指南](web/README.md)。
+
+## 文档
+
+- [文档导航](docs/index.md) · [English project overview](README.md)
+- [支付架构规范](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md) · [English](docs/architecture/AgentVault-Payment-Architecture-Whitepaper.md)
+- [Helm 部署](deploy/helm/agentvault/README.md) · [Docker Compose](deploy/docker/README.md)
+- [SDK 接入](src/sdk/README.md)
+- [MarketPulse/QuantStream 参考应用](use-cases/marketpulse-feed-subscription/README_CN.md) · [English](use-cases/marketpulse-feed-subscription/README.md)
+- [架构参考](docs/architecture/AgentVault-Payment-Architecture-Whitepaper_ZH.md#references)
+
+## 许可证
+
+AgentVault 使用 [Apache License 2.0](LICENSE)。
+
+## 联系方式
+
+如有问题、建议或支持需求：
+
+- **Issues：** [github.com/wl4g-blockchain/agentvault/issues](https://github.com/wl4g-blockchain/agentvault/issues)
+
+## 致谢
+
+AgentVault 使用以下开源项目与标准：
+
+- [AuthGuard](https://github.com/wl4g/authguard) · [Envoy](https://www.envoyproxy.io/) · [Envoy Gateway](https://gateway.envoyproxy.io/)
+- [Tokio](https://tokio.rs/) · [Axum](https://github.com/tokio-rs/axum)
+- [x402](https://github.com/x402-foundation/x402) · [A2A x402 extension](https://github.com/google-agentic-commerce/a2a-x402) · [MPP Go](https://github.com/tempoxyz/mpp-go)
+- [Alloy](https://github.com/alloy-rs/alloy) · [Solana](https://solana.com/)
+- [SQLx](https://github.com/launchbadge/sqlx) · [PostgreSQL](https://www.postgresql.org/) · [Redis](https://redis.io/)
+- [React](https://react.dev/) · [Vite](https://vite.dev/)
+- [OpenTelemetry](https://opentelemetry.io/) · [Prometheus](https://prometheus.io/)

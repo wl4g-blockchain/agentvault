@@ -63,7 +63,7 @@ MUST、MUST NOT 表示正确性或安全性的强制要求；SHOULD 表示推荐
 <a id="logical-view"></a>
 ### 3. 逻辑拓扑与支付时序
 
-![AgentVault 逻辑架构与完整支付时序](assets/agentvault-logical-architecture.svg)
+![AgentVault 逻辑架构与完整支付时序](assets/agentvault-logical-architecture.png)
 
 逻辑图按时间顺序展开。1–3 是共享受保护入口；5、7、12、18 中的 SDK→AgentVault 消息均经过该入口并重复访问检查，逻辑直连不表示绕过身份边界。示例由一个部署承担两种支付角色，但不要求必须合并部署。
 
@@ -163,7 +163,7 @@ MPP session/split/费用代付/machine-token/delegated-key、自动流式 A2A、
 <a id="deployment"></a>
 ### 7. 部署与管理边界
 
-![AgentVault 物理部署](assets/agentvault—physical-architecture.svg)
+![AgentVault 物理部署](assets/agentvault—physical-architecture.png)
 
 物理图描述服务位置及自身编号连接；完整协议顺序由逻辑图和 1–20 表定义。默认 Helm 使用独立 Web 副本、两个组合角色后端副本和共享 PostgreSQL；`serve --role payer`、`serve --role payee` MAY 分开角色而不改变契约。Compose 默认一个组合后端，SQLite 是单进程替代，不是多副本共享数据库。
 
