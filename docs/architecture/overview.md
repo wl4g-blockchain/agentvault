@@ -8,7 +8,7 @@ The [whitepaper](AgentVault-Payment-Architecture-Whitepaper.md) is the architect
 
 ## Logical architecture
 
-![AgentVault logical architecture and complete payment sequence](assets/agentvault-logical-architecture.svg)
+![AgentVault logical architecture and complete payment sequence](assets/agentvault-logical-architecture.png)
 
 Read the figure from top to bottom:
 
@@ -24,7 +24,7 @@ Payee order is verify → execute → settle: execution failure prevents settlem
 
 ## Physical deployment
 
-![AgentVault physical deployment](assets/agentvault—physical-architecture.svg)
+![AgentVault physical deployment](assets/agentvault—physical-architecture.png)
 
 The default Helm deployment has separate Web replicas and two combined-role backend replicas using shared PostgreSQL. Payer and Payee can run independently; neither role implies another business A2A/MCP server. External Facilitators, Providers, and chain RPC remain separate from AgentVault. See [deployment profiles](AgentVault-Payment-Architecture-Whitepaper.md#deployment).
 

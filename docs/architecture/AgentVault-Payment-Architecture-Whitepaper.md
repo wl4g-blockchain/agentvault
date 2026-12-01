@@ -63,7 +63,7 @@ The ownership graph is **Client → Scenario → Policy → Wallet membership**.
 <a id="logical-view"></a>
 ### 3. Logical topology and payment sequence
 
-![AgentVault logical architecture and complete payment sequence](assets/agentvault-logical-architecture.svg)
+![AgentVault logical architecture and complete payment sequence](assets/agentvault-logical-architecture.png)
 
 The logical view is a time-ordered walkthrough. Steps 1–3 show the shared protected access path. The SDK-to-AgentVault messages in steps 5, 7, 12, and 18 traverse that path and repeat its access checks; direct logical connectors do not denote an identity bypass. The example uses one deployment for both payment roles, without requiring that deployment arrangement.
 
@@ -163,7 +163,7 @@ MPP session/split/fee sponsorship/machine-token/delegated-key modes, automatic s
 <a id="deployment"></a>
 ### 7. Deployment and management boundaries
 
-![AgentVault physical deployment](assets/agentvault—physical-architecture.svg)
+![AgentVault physical deployment](assets/agentvault—physical-architecture.png)
 
 The physical view describes service placement and its own numbered deployment connections; the complete protocol order is defined by the logical view and its 1–20 table. Default Helm deployment uses separate Web replicas, two combined-role backend replicas, and shared PostgreSQL. `serve --role payer` and `serve --role payee` MAY separate the roles without changing contracts. Compose defaults to one combined backend. SQLite is a single-process alternative, not a shared replica database.
 

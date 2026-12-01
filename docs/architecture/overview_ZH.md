@@ -8,7 +8,7 @@ AgentVault 为业务应用提供支付授权与结算边界。Payer 选择并授
 
 ## 逻辑架构
 
-![AgentVault 逻辑架构与完整支付时序](assets/agentvault-logical-architecture.svg)
+![AgentVault 逻辑架构与完整支付时序](assets/agentvault-logical-architecture.png)
 
 按图中从上到下的顺序阅读：
 
@@ -24,7 +24,7 @@ Payee 顺序为 verify → execute → settle：执行失败不结算，异步 T
 
 ## 物理部署
 
-![AgentVault 物理部署](assets/agentvault—physical-architecture.svg)
+![AgentVault 物理部署](assets/agentvault—physical-architecture.png)
 
 默认 Helm 部署包含独立 Web 副本和两个组合角色后端副本，共用 PostgreSQL。Payer/Payee 可分别运行，并不代表另建业务 A2A/MCP Server；Facilitator、Provider 和链 RPC 始终独立于 AgentVault。详见[部署模式](AgentVault-Payment-Architecture-Whitepaper_ZH.md#deployment)。
 
