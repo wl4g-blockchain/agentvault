@@ -127,6 +127,41 @@ with Path(os.environ['TEST_CALLS']).open('a') as log:
                 job["env"]["E2E_AGENTVAULT_IMAGE"],
             )
 
+    def test_chart_push_uses_the_same_org_as_the_images(self):
+        self.stub("helm", "pass\n")
+        result, _ = self.run_step(
+            self.ci,
+            "build-and-test",
+            "Package dirty Helm chart",
+            CHART_VERSION="0.1.0-dirty.pr14.g1234abcd",
+            DIRTY_TAG="dirty-pr14-1234abcd",
+            GH_TOKEN="unit-test-only",
+            GITHUB_ACTOR="github-actions[bot]",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        pushes = [args for args in calls if args[:2] == ["helm", "push"]]
+        self.assertEqual(
+            pushes,
+            [
+                [
+                    "helm",
+                    "push",
+                    "dist/agentvault-charts-0.1.0-dirty.pr14.g1234abcd.tgz",
+                    "oci://ghcr.io/wl4g-blockchain",
+                ]
+            ],
+        )
+        promotion = next(
+            step["run"]
+            for step in self.release["jobs"]["publish"]["steps"]
+            if step.get("name") == "Promote and pull-verify the tested chart"
+        )
+        self.assertIn(
+            'helm push "dist/agentvault-charts-${VERSION}.tgz" oci://ghcr.io/wl4g-blockchain',
+            promotion,
+        )
+
     def test_dirty_names_include_the_pr_and_exact_head(self):
         result, outputs = self.run_step(
             self.ci, "build-and-test", "Derive immutable dirty tag"

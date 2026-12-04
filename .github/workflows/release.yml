@@ -162,7 +162,7 @@ jobs:
           if [[ "${PUBLISHED}" != true ]]; then
             helm pull oci://ghcr.io/wl4g-blockchain/agentvault-charts --version "${DIRTY_CHART_VERSION}" --untar --untardir /tmp/tested-chart
             helm package /tmp/tested-chart/agentvault-charts --destination dist --version "${VERSION}" --app-version "${VERSION}"
-            helm push "dist/agentvault-charts-${VERSION}.tgz" oci://ghcr.io/wl4g
+            helm push "dist/agentvault-charts-${VERSION}.tgz" oci://ghcr.io/wl4g-blockchain
           else
             helm pull oci://ghcr.io/wl4g-blockchain/agentvault-charts --version "${VERSION}" --destination dist
           fi
