@@ -9,6 +9,9 @@ concurrency:
   group: agentvault-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
+
 jobs:
   build-arm64:
     name: Build and verify arm64 images
@@ -223,6 +226,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
