@@ -143,6 +143,7 @@ an OCI chart, and runs unit, integration, Docker and Kubernetes E2E tests.
 After merge, the [release workflow](.github/workflows/release.yml) promotes the
 latest tested PR artifacts without rebuilding, verifies them, then deletes that
 PR's dirty image indexes and chart versions, including superseded commits.
+Cleanup also removes historical dirty tags whose merged PR ownership GitHub confirms.
 Runtime, Web and chart use one release version; image `latest` tags point to it.
 `refactor:` increments major, `feat:` minor, and other PR titles patch.
 

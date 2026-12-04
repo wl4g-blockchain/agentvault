@@ -119,6 +119,7 @@ PR 每次更新会取消此前 CI，构建 AMD64/ARM64 dirty 镜像和 OCI Chart
 执行单元、集成以及 Docker、Kubernetes E2E 测试。
 合并后，[发布流水线](.github/workflows/release.yml) 直接晋升该 PR 最新通过验收的产物，
 不重新构建；验证正式产物后，删除该 PR 各次提交的 dirty 镜像索引和 Chart 版本。
+清理也覆盖经 GitHub 确认归属于已合并 PR 的历史 dirty 标签。
 Runtime、Web 与 Chart 共用一个正式版本号，镜像 `latest` 指向该版本。
 `refactor:` 升级主版本，`feat:` 升级次版本，其余 PR 标题升级补丁版本。
 
