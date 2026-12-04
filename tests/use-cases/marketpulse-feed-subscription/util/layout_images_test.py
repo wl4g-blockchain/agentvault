@@ -15,6 +15,109 @@ from util.process import E2EProcessHelper as Process
 
 
 class LayoutImagesTest(unittest.TestCase):
+    def _production_objects(self, *settings):
+        arguments = [
+            "helm",
+            "template",
+            "review",
+            str(Project.AGENTVAULT_CHART),
+            "--namespace",
+            "review",
+        ]
+        for setting in settings:
+            arguments += ["--set", setting]
+        return [
+            item
+            for item in yaml.safe_load_all(
+                subprocess.check_output(arguments, text=True)
+            )
+            if item
+        ]
+
+    def test_normal_application_release_does_not_own_authguard(self):
+        objects = self._production_objects()
+        self.assertTrue(
+            any(
+                item["kind"] == "Deployment"
+                and item["metadata"]["name"] == "review-agentvault"
+                for item in objects
+            )
+        )
+        self.assertFalse(
+            any(
+                item["kind"] in {"Gateway", "GatewayClass", "SecurityPolicy"}
+                for item in objects
+            )
+        )
+        self.assertFalse(
+            any("authguard" in item["metadata"]["name"] for item in objects)
+        )
+
+    def test_explicit_middleware_release_can_exclude_all_business_workloads(self):
+        objects = self._production_objects(
+            "authguard-middleware.enabled=true",
+            "agentvault.backend.enabled=false",
+            "agentvault.frontend.enabled=false",
+            "postgres.enabled=false",
+            "redis.enabled=false",
+            "jaeger.enabled=false",
+        )
+        workloads = [
+            item["metadata"]["name"]
+            for item in objects
+            if item["kind"] in {"Deployment", "StatefulSet"}
+        ]
+        self.assertIn("agentvault-authguard", workloads)
+        self.assertIn("agentvault-authguard-authn", workloads)
+        self.assertIn("agentvault-authguard-web", workloads)
+        self.assertNotIn("review-agentvault", workloads)
+        self.assertNotIn("review-agentvault-web", workloads)
+        self.assertFalse(
+            any(
+                item["metadata"]["name"].startswith("review-agentvault")
+                for item in objects
+            )
+        )
+
+    def test_cross_namespace_gateway_grant_targets_only_the_protected_business_route(
+        self,
+    ):
+        objects = self._production_objects(
+            "agentvault.backend.route.enabled=true",
+            "agentvault.backend.route.gatewayNamespace=identity-system",
+            "agentvault.frontend.route.enabled=true",
+            "agentvault.frontend.route.gatewayNamespace=identity-system",
+        )
+        api = next(
+            item
+            for item in objects
+            if item["kind"] == "HTTPRoute"
+            and item["metadata"]["name"] == "review-agentvault-api"
+        )
+        self.assertEqual(api["metadata"]["labels"]["authguard.io/protected"], "true")
+        self.assertEqual(api["spec"]["parentRefs"][0]["namespace"], "identity-system")
+        grant = next(item for item in objects if item["kind"] == "ReferenceGrant")
+        self.assertEqual(
+            grant["spec"]["from"],
+            [
+                {
+                    "group": "gateway.envoyproxy.io",
+                    "kind": "SecurityPolicy",
+                    "namespace": "identity-system",
+                }
+            ],
+        )
+        self.assertEqual(
+            grant["spec"]["to"],
+            [
+                {
+                    "group": "gateway.networking.k8s.io",
+                    "kind": "HTTPRoute",
+                    "name": "review-agentvault-api",
+                }
+            ],
+        )
+
     def test_e2e_telemetry_env_uses_the_case_collector_route(self):
         values = Project.AGENTVAULT_CONFIG / "e2e-values.yaml"
         native = yaml.safe_load(
@@ -165,7 +268,7 @@ class LayoutImagesTest(unittest.TestCase):
             "--namespace",
             "review",
             "--set",
-            "authguard.enabled=false",
+            "authguard-middleware.integration.enabled=false",
         ]
         objects = list(yaml.safe_load_all(subprocess.check_output(command, text=True)))
         workloads = {

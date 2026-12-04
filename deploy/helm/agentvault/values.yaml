@@ -4,6 +4,7 @@ global:
 agentvault:
   # Kubernetes resources for the Rust AgentVault backend.
   backend:
+    enabled: true
     # all exposes both role routers; use payer/payee for independent processes.
     role: all
     nameOverride: ""
@@ -44,10 +45,11 @@ agentvault:
       managementPort: 9091
 
     route:
-      enabled: true
+      enabled: false
       gatewayName: agentvault-authguard
+      gatewayNamespace: ""
       sectionName: http
-      hostnames: [agentvault.example.com]
+      hostnames: []
 
     # Sensitive values are injected as canonical AGENTVAULT__... field paths.
     # Never put secret values in Helm values because Helm stores release values.
@@ -73,7 +75,7 @@ agentvault:
       AGENTVAULT__SERVER__HOST: "0.0.0.0"
       AGENTVAULT__SERVER__PORT: "{{ .Values.agentvault.backend.service.apiPort }}"
       AGENTVAULT__SERVER__AUTHGUARD__ENABLED: '{{ include "agentvault.authguardEnabled" . }}'
-      AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__TARGET: "http://{{ .Release.Name }}-authguard:8081"
+      AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__TARGET: 'http://{{ index .Values "authguard-middleware" "integration" "serviceName" }}:8081'
       AGENTVAULT__MGMT__HOST: "0.0.0.0"
       AGENTVAULT__MGMT__PORT: "{{ .Values.agentvault.backend.service.managementPort }}"
       AGENTVAULT__LOGGING__MODE: "JSON"
@@ -114,10 +116,11 @@ agentvault:
       type: ClusterIP
       port: 8080
     route:
-      enabled: true
+      enabled: false
       gatewayName: agentvault-authguard
+      gatewayNamespace: ""
       sectionName: http
-      hostnames: [agentvault.example.com]
+      hostnames: []
     resources:
       requests: { cpu: 20m, memory: 32Mi }
       limits: { cpu: 250m, memory: 128Mi }
@@ -199,12 +202,17 @@ jaeger:
     exporters:
       jaeger_storage_exporter: { trace_storage: primary_store }
 
-# AuthGuard dependency middleware. This subtree is passed directly to the
-# AuthGuard dependency chart without translating its native values.
-authguard:
-  enabled: true
-  envoy_gateway:
+# Installed only by a separate, explicit middleware release. Normal AgentVault
+# upgrades retain the same upstream identity boundary without owning middleware.
+authguard-middleware:
+  enabled: false
+  nameOverride: authguard-middleware
+  fullnameOverride: agentvault-authguard
+  integration:
     enabled: true
+    serviceName: agentvault-authguard
+  envoy_gateway:
+    enabled: false
     nameOverride: agentvault-envoy-gateway
     ext_authz:
       enabled: true
@@ -216,20 +224,15 @@ authguard:
       authnRoute:
         enabled: true
         name: agentvault-authn
-        hostnames: [agentvault.example.com]
+        hostnames: []
   authguard:
     authn:
-      applications:
-        agentvault:
-          hosts: [agentvault.example.com]
-          displayName: AgentVault
-          logo: /mark.svg
-          returnUris: [https://agentvault.example.com/**]
+      applications: {}
     web:
       enabled: true
       route:
         enabled: true
-        hostnames: [agentvault.example.com]
+        hostnames: []
     authz: { enabled: true }
   secrets:
     provider: kubernetes

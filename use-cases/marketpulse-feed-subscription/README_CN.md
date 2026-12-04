@@ -2,6 +2,20 @@
 
 ## 功能与运行
 
+Kubernetes 的 `authguard` 场景验证真实 AuthGuard 2.3.5、原生 OIDC、Envoy Gateway 与生产管理 UI。
+业务应用和中间件使用独立 Helm release、按 run 创建的 SQL 数据库，避免影响支付场景。
+`util/authguard.py` 负责部署和初始化，`verifier/identity/s18_authguard_integration.py` 负责协议与浏览器断言。
+本地测试来源为 `https://agentvault.test:38443`，通过测试进程 DNS 映射和临时 CA 访问真实 Gateway，无需公网域名。
+
+```bash
+python3 runner.py run --deployer kubernetes --scenario authguard --reuse-build
+```
+
+runner 会先执行 `full`。验收覆盖 SDK 的 `private_key_jwt`、JWT/PDP 拒绝行为、真实 Hosted Login/PKCE、
+两个访问管理入口、各管理页面、返回工作台和窄屏布局，证据保存在带时间戳的报告目录。
+Apple Silicon 的 AMD64 容器需启用 Rosetta；K3s 使用代理时，须将节点、Pod、Service 网段加入 `NO_PROXY`。
+生产默认配置不使用该测试域名，实际域名和 Secret 由运营方提供。
+
 验证 QuantStream 通过 AgentVault 购买 MarketPulse 新闻：覆盖 Rust、Go、Python、TypeScript、Java 五语言 SDK，HTTP 控制面，Anvil 上的 x402/EVM、Solana SPL 实付、MPP/Tempo charge 与交付恢复、A2A 边界和 Chromium Dashboard。完整隔离矩阵为 5×5×1=25 组，默认 simple 为 2×2×1=4 组。
 
 `deploy/` 按服务水平拆分，mock 的生产源码和依赖清单放在各自 `source/`，原生契约测试迁入所属纵向场景的 `contracts/`；SDK 仍引用仓库 `src/sdk/`。AgentVault 后端与 web/ 下的 Dockerfile 链接到正式部署文件；Helm 直接复用 deploy/helm/agentvault。PG、Jaeger 直接复用 deploy/helm/agentvault/charts/ 及 deploy/docker/middleware/，use case 不保留独立中间件部署目录，只在 deploy/agentvault/config/ 保存 E2E 叠加配置。正式部署默认开启 PG、Redis、Jaeger，支持关闭并使用外部连接；shared-helm 目录仅保存共享叠加配置。

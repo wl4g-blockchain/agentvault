@@ -1,0 +1,57 @@
+# Local-only Gateway origin; production hosts are supplied by the operator.
+agentvault:
+  backend:
+    route:
+      enabled: true
+      gatewayNamespace: e2e-agentvault-authguard-system
+      hostnames: [agentvault.test]
+  frontend:
+    enabled: true
+    replicaCount: 1
+    route:
+      enabled: true
+      gatewayNamespace: e2e-agentvault-authguard-system
+      hostnames: [agentvault.test]
+
+authguard-middleware:
+  integration:
+    enabled: true
+    serviceName: agentvault-authguard.e2e-agentvault-authguard-system.svc.cluster.local
+  envoy_gateway:
+    enabled: true
+    deployment:
+      replicas: 1
+    ext_authz:
+      gateway:
+        listenerPort: 38443
+        envoyDeploymentName: agentvault-authguard-proxy
+      authnRoute:
+        hostnames: [agentvault.test]
+      protectedRouteSelector:
+        namespaces:
+          from: All
+  authguard:
+    authn:
+      replicaCount: 1
+      disruptionBudget: {enabled: false}
+      applications:
+        agentvault:
+          hosts: [agentvault.test]
+          displayName: AgentVault
+          returnUris: [https://agentvault.test:38443/**]
+    web:
+      replicaCount: 1
+      route:
+        hostnames: [agentvault.test]
+    authz:
+      replicaCount: 1
+      disruptionBudget: {enabled: false}
+    mgmt:
+      otelEndpoint: http://jaeger.e2e-agentvault-infra-system.svc.cluster.local:4317
+  # The E2E infrastructure release owns PostgreSQL; IAM gets its own DB/role.
+  postgresql:
+    enabled: false
+  redis_cluster:
+    cluster: {nodes: 3, replicas: 0}
+  jaeger:
+    enabled: false

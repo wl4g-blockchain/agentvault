@@ -33,11 +33,17 @@ static_resources:
                         - match: { path: /auth/account/security }
                           route: { cluster: authguard_web }
                           typed_per_filter_config: *public_filters
+                        - match: { path: /auth/oidc/callback }
+                          route: { cluster: authguard_web }
+                          typed_per_filter_config: *public_filters
                         - match: { prefix: /auth/assets/ }
                           route: { cluster: authguard_web }
                           typed_per_filter_config: *public_filters
                         - match: { prefix: /.well-known/ }
                           route: { cluster: authguard_authn }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: /auth/management/api/ }
+                          route: { cluster: authguard_management, prefix_rewrite: /api/ }
                           typed_per_filter_config: *public_filters
                         - match: { prefix: /auth/ }
                           route: { cluster: authguard_authn }
@@ -83,29 +89,32 @@ static_resources:
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
   clusters:
-    - &http_cluster
-      name: agentvault_api
+    - name: agentvault_api
       type: STRICT_DNS
       connect_timeout: 2s
       load_assignment:
         cluster_name: agentvault_api
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault, port_value: 8080 } } } }] }]
-    - <<: *http_cluster
+    - type: STRICT_DNS
+      connect_timeout: 2s
       name: agentvault_web
       load_assignment:
         cluster_name: agentvault_web
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault-web, port_value: 8080 } } } }] }]
-    - <<: *http_cluster
+    - type: STRICT_DNS
+      connect_timeout: 2s
       name: agentvault_management
       load_assignment:
         cluster_name: agentvault_management
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault, port_value: 9091 } } } }] }]
-    - <<: *http_cluster
+    - type: STRICT_DNS
+      connect_timeout: 2s
       name: authguard_authn
       load_assignment:
         cluster_name: authguard_authn
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authn, port_value: 8082 } } } }] }]
-    - <<: *http_cluster
+    - type: STRICT_DNS
+      connect_timeout: 2s
       name: authguard_web
       load_assignment:
         cluster_name: authguard_web
@@ -120,6 +129,12 @@ static_resources:
       load_assignment:
         cluster_name: authguard_authz
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authz, port_value: 8080 } } } }] }]
+    - type: STRICT_DNS
+      connect_timeout: 2s
+      name: authguard_management
+      load_assignment:
+        cluster_name: authguard_management
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authz, port_value: 9090 } } } }] }]
 
 admin:
   address:

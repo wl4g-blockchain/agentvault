@@ -334,6 +334,15 @@ SCENARIOS += tuple(
         (52, "logs", "verify correlated purchase transitions in workload logs"),
     )
 )
+SCENARIOS += (
+    Scenario(
+        "authguard",
+        "verifier.identity.s18_authguard_integration",
+        "identity",
+        "s18_authguard_integration.md",
+        "verify the latest AuthGuard chart, native OIDC and federated management UI through a TLS Gateway",
+    ),
+)
 SCENARIO_BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 SCENARIO_BY_NAME["x402-evm"] = SCENARIO_BY_NAME["full"]
 
@@ -360,6 +369,7 @@ def selected_scenarios(values: list[str] | None) -> list[Scenario]:
         raise ValueError("unknown scenarios: " + ", ".join(unknown))
     names = [SCENARIO_BY_NAME[name].name for name in names]
     dependent = {
+        "authguard",
         "live-wallet",
         "budget-race",
         "key-lifecycle",

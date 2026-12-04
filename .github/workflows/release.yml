@@ -55,7 +55,7 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'FETCH_HEAD^{tree}')"
           run_id=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
             -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100 \
-            --jq ".workflow_runs | map(select(any(.pull_requests[]?; .number == ${PR_NUMBER}))) | max_by(.run_number) | select(.status == \"completed\" and .conclusion == \"success\") | .id")
+            --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | .id')
           test -n "${run_id}"
           echo "Promoting artifacts tested in CI run ${run_id}."
           short_sha="${HEAD_SHA:0:8}"
@@ -225,10 +225,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
-      - name: Delete this PR's dirty images and charts
+      - name: Delete merged PR dirty images and charts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CLEANUP_MERGED_HISTORY: "true"
         run: |
           .github/scripts/cleanup-ghcr-dirty-images.sh \
             "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${GITHUB_REPOSITORY_OWNER}" \

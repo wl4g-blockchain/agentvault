@@ -225,5 +225,7 @@ agentvault:
         enabled: true
         interval: 2s
         batch_size: 1000
-authguard:
+authguard-middleware:
   enabled: false
+  integration:
+    enabled: false

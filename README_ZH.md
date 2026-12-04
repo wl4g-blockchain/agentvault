@@ -119,6 +119,7 @@ PR 每次更新会取消此前 CI，构建 AMD64/ARM64 dirty 镜像和 OCI Chart
 执行单元、集成以及 Docker、Kubernetes E2E 测试。
 合并后，[发布流水线](.github/workflows/release.yml) 直接晋升该 PR 最新通过验收的产物，
 不重新构建；验证正式产物后，删除该 PR 各次提交的 dirty 镜像索引和 Chart 版本。
+清理也覆盖经 GitHub 确认归属于已合并 PR 的历史 dirty 标签。
 Runtime、Web 与 Chart 共用一个正式版本号，镜像 `latest` 指向该版本。
 `refactor:` 升级主版本，`feat:` 升级次版本，其余 PR 标题升级补丁版本。
 
@@ -142,8 +143,13 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
   --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-默认启用的 AuthGuard 依赖有独立 Secret 与初始化要求，需同时完成其配置，并对齐双方的 context HMAC 密钥。
-详见 [Helm 指南](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets)。
+AuthGuard 2.3.5 有独立 Secret 与初始化要求，通过显式的中间件 release 设置
+`authguard-middleware.enabled=true` 安装；普通 AgentVault release 保持该值为 `false`。
+在部署 values 和 Secret 源中配置实际 Gateway 域名、Application 及双方一致的 context HMAC 密钥。
+详见 [Helm 指南](deploy/helm/agentvault/README.md)。
+
+Dashboard 以模块联邦嵌入 AuthGuard 访问管理，共享语言与主题，支持返回业务工作台，
+管理凭据仅保存在内存中。Hosted Login、OIDC 与管理 API 复用业务 Gateway 的同一来源。
 
 先将 `AGENTVAULT_VERSION` 设置为 Releases 页面中的已发布版本，再安装：
 
@@ -151,6 +157,7 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
 helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/agentvault-charts \
   --version "${AGENTVAULT_VERSION:?Set AGENTVAULT_VERSION to a published release version}" \
   --namespace "$AGENTVAULT_NAMESPACE" \
+  --values "${AGENTVAULT_VALUES_FILE:?Set AGENTVAULT_VALUES_FILE to public deployment settings}" \
   --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 

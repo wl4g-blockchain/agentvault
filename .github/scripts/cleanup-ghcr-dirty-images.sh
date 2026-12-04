@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Delete only dirty package versions belonging to one merged PR; retain the
+# Delete dirty package versions belonging to merged PRs; retain the
 # untagged platform manifests referenced by promoted multi-architecture indexes.
 set -euo pipefail
 
@@ -27,6 +27,7 @@ esac
 
 temporary_directory=$(mktemp -d)
 trap 'rm -rf -- "${temporary_directory}"' EXIT
+printf 'true\n' > "${temporary_directory}/pr-${pull_request}"
 
 deleted=0
 failed=0
@@ -37,10 +38,42 @@ for package in "${packages[@]}"; do
     failed=$((failed + 1))
     continue
   fi
-  jq -r --arg pr "${pull_request}" '
+  : > "${temporary_directory}/history-tags.txt"
+  if [[ "${CLEANUP_MERGED_HISTORY:-false}" == true ]]; then
+    jq -r '[.[][] | .metadata.container.tags[]? | select(
+      test("^dirty-pr[1-9][0-9]*-[0-9a-f]{8}$") or
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+-dirty\\.pr[1-9][0-9]*\\.g[0-9a-f]{8}$") or
+      test("^dirty-[0-9a-f]{8}$"))] | unique[]' \
+      "${temporary_directory}/versions.json" > "${temporary_directory}/candidate-tags.txt"
+    while IFS= read -r tag; do
+      if [[ "${tag}" =~ ^dirty-pr([1-9][0-9]*)-[0-9a-f]{8}$ ||
+            "${tag}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dirty\.pr([1-9][0-9]*)\.g[0-9a-f]{8}$ ]]; then
+        merged_file="${temporary_directory}/pr-${BASH_REMATCH[1]}"
+        lookup="/repos/${repository}/pulls/${BASH_REMATCH[1]}"
+        expression='.merged == true'
+      else
+        merged_file="${temporary_directory}/commit-${tag#dirty-}"
+        lookup="/repos/${repository}/commits/${tag#dirty-}/pulls?per_page=100"
+        expression='any(.[]; .merged_at != null)'
+      fi
+      if [[ ! -f "${merged_file}" ]] && ! gh api "${lookup}" --jq "${expression}" > "${merged_file}"; then
+        echo "::error::Could not confirm merged ownership for ${tag}"
+        failed=$((failed + 1))
+        continue
+      fi
+      if [[ "$(cat "${merged_file}")" == true ]]; then
+        printf '%s\n' "${tag}" >> "${temporary_directory}/history-tags.txt"
+      fi
+    done < "${temporary_directory}/candidate-tags.txt"
+  fi
+  jq -Rs 'split("\n") | map(select(length > 0))' "${temporary_directory}/history-tags.txt" \
+    > "${temporary_directory}/history-tags.json"
+  jq -r --arg pr "${pull_request}" --slurpfile history "${temporary_directory}/history-tags.json" '
     def belongs:
+      . as $tag |
       test("^dirty-pr" + $pr + "-[0-9a-f]{8}$") or
-      test("^[0-9]+\\.[0-9]+\\.[0-9]+-dirty\\.pr" + $pr + "\\.g[0-9a-f]{8}$");
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+-dirty\\.pr" + $pr + "\\.g[0-9a-f]{8}$") or
+      ($history[0] | index($tag) != null);
     .[][] | (.metadata.container.tags // []) as $tags
     | select(any($tags[]; belongs))
     | [(.id | tostring), ($tags | join(",")), (all($tags[]; belongs) | tostring)] | @tsv

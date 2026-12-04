@@ -17,6 +17,27 @@ The purchase journey owns signing, settlement, balance observation and accountin
 
 Additional vertical scenarios cover authorization projection/Origin/expiry rejection and stable replay, approval decision boundaries, Price revisions and history, RSA Wallet import, signed identity isolation, delivery recovery and settled-payment restart. `budget-race`, `key-lifecycle` and `outbox-redelivery` exercise the real domain/SQL transaction contracts on SQLite and an isolated temporary PostgreSQL database. They complement the chain purchase and do not claim an additional live-chain or HTTP purchase for SQLite. The identity scenario uses a controlled issuer for the real Vault AuthGuard-context verifier; it does not claim to exercise AuthGuard IAM, the opaque-scope resolver or a deployed edge Gateway.
 
+The Kubernetes `authguard` scenario adds real AuthGuard 2.3.5 IAM, native OIDC and
+the production management remote. It uses separate application/middleware Helm
+releases and per-run SQL databases. `util/authguard.py` owns deployment
+and bootstrap; `verifier/identity/s18_authguard_integration.py` owns protocol and
+browser assertions. All traffic uses `https://agentvault.test:38443` through the
+real Envoy Gateway. A test-process DNS mapping and temporary CA remove any need
+for a public domain. The standard runner keeps the deployed environment by default.
+
+```bash
+python3 runner.py run --deployer kubernetes --scenario authguard --reuse-build
+```
+
+The scenario automatically runs `full` first. It validates private_key_jwt through
+the pinned AuthGuard SDK, missing/forged JWT denial, policy denial, real Hosted Login
+and PKCE, both management entries, page navigation, workspace return and mobile
+layout. Screenshots and protocol evidence live in the timestamped report tree.
+On Apple Silicon, enable Rosetta for the case's AMD64 containers. With a proxy,
+include the node, Pod and Service networks in the K3s service's `NO_PROXY` list
+so Kubernetes logs/exec remain local. Production domains and secrets remain
+operator-supplied; this scenario never substitutes its local origin into defaults.
+
 `metrics`, `tracing`, `logs`, the purchase stages and the new boundary scenarios automatically require `full` in the same run. Purchase captures raw OpenMetrics before/after payment, verifies operation counters against histogram counts and expected signatures/approval, queries every logged trace through Jaeger with 100% sampling, and checks the SDK-producer → Vault-consumer parent link. Logs bind the same runs across SDK, Vault and merchant. These observations are captured in the purchase window before fault scenarios restart the process. `live-wallet` automatically runs a real purchase, starts the production `web/Dockerfile` image using the Compose service or production Helm frontend, then uses Chromium against Nginx and the live API without browser request interception. It checks payer/payee records and filtering, ledger conservation against PostgreSQL, client ownership, approvals, health probes, encrypted wallet custody and atomic Scenario + Policy creation. Screenshots and HTTP evidence are saved under `live-wallet/`. Both Docker and Kubernetes CI invoke `matrix,live-wallet` with the immutable dirty Web image. The E2E deployment links the production frontend Dockerfile under `deploy/agentvault/web/`; its private routes expose only the two management health probes. The existing `web` scenario retains report-derived setups for its matrix presentation checks.
 
 ```text

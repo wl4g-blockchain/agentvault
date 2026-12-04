@@ -24,6 +24,26 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 code, pre, .eyebrow, small, .status { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .app-shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
+.app-shell[data-agentvault-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f7f9; --panel: #fff; --panel-raised: #eef4f6;
+  --line: #d2dfe4; --text: #162b35; --muted: #526a76;
+  --accent: #08795e; --accent-soft: rgba(8, 121, 94, .09);
+  --amber: #916000; --danger: #b52b3b;
+}
+.app-shell { background: var(--bg); color: var(--text); }
+.app-shell.access-management { grid-template-columns: minmax(0, 1fr); }
+.app-shell.access-management > main { grid-column: 1; }
+.access-management .page { width: 100%; padding: 0; }
+.access-feedback { min-height: 50vh; display: grid; place-content: center; gap: 12px; text-align: center; }
+.topbar-actions { display: flex; align-items: center; gap: 14px; }
+.profile { position: relative; }
+.profile-trigger { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 11px; }
+.profile-trigger svg { width: 18px; }
+.profile-dropdown { position: absolute; right: 0; top: calc(100% + 8px); width: min(340px, calc(100vw - 24px)); padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 12px 36px #0003; }
+.profile-error { margin: 8px; color: var(--muted); font-size: 11px; }
+.profile-sign-in { display: block; padding: 10px; color: var(--accent); text-decoration: none; font-size: 12px; }
+.app-shell[data-agentvault-theme="light"] :is(.sidebar, .topbar, input, select, textarea) { background: var(--panel); }
 .sidebar { position: fixed; inset: 0 auto 0 0; width: 252px; padding: 24px 17px; background: rgba(9,17,24,.96); border-right: 1px solid var(--line); display: flex; flex-direction: column; z-index: 5; }
 .brand { display: flex; align-items: center; gap: 12px; padding: 0 10px 27px; color: var(--text); text-decoration: none; }
 .brand > span { display: grid; place-items: center; width: 39px; height: 39px; color: #04110f; background: var(--accent); border-radius: 11px; }

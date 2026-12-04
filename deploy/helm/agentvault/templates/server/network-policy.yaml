@@ -1,6 +1,7 @@
+{{- if .Values.agentvault.backend.enabled }}
 {{- $backend := .Values.agentvault.backend -}}
 {{- if $backend.networkPolicy.enabled }}
-{{- $authguard := .Values.authguard }}
+{{- $protected := eq (include "agentvault.authguardEnabled" .) "true" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,7 +15,7 @@ spec:
       app.kubernetes.io/component: server
   policyTypes: [Ingress]
   ingress:
-    {{- if $authguard.enabled }}
+    {{- if $protected }}
     - from:
         - namespaceSelector:
             matchLabels: {{ toYaml $backend.networkPolicy.envoyNamespaceSelector | nindent 14 }}
@@ -22,7 +23,7 @@ spec:
             matchLabels: {{ toYaml $backend.networkPolicy.envoyPodSelector | nindent 14 }}
       ports: [{ protocol: TCP, port: {{ $backend.service.apiPort }} }]
     {{- else }}
-    # Disabling the AuthGuard dependency is an explicit open-edge decision.
+    # Disabling AuthGuard integration is an explicit open-edge decision.
     # Permit the externally exposed data-plane Service while keeping the
     # management listener constrained by the rules below.
     - ports:
@@ -40,4 +41,6 @@ spec:
           podSelector:
             matchLabels: {{ toYaml $backend.networkPolicy.monitoringPodSelector | nindent 14 }}
       ports: [{ protocol: TCP, port: {{ $backend.service.managementPort }} }]
+{{- end }}
+
 {{- end }}

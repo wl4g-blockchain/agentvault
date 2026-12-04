@@ -1,6 +1,6 @@
-{{- $authguard := .Values.authguard -}}
+{{- $protected := eq (include "agentvault.authguardEnabled" .) "true" -}}
 {{- $frontend := .Values.agentvault.frontend -}}
-{{- if and $frontend.route.enabled $authguard.enabled $frontend.enabled }}
+{{- if and $frontend.route.enabled $protected $frontend.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -9,7 +9,11 @@ metadata:
     {{- include "agentvault.labels" . | nindent 4 }}
 spec:
   parentRefs:
-    - { name: {{ $frontend.route.gatewayName }}, sectionName: {{ $frontend.route.sectionName }} }
+    - name: {{ $frontend.route.gatewayName }}
+      sectionName: {{ $frontend.route.sectionName }}
+      {{- with $frontend.route.gatewayNamespace }}
+      namespace: {{ . | quote }}
+      {{- end }}
   {{- with $frontend.route.hostnames }}
   hostnames: {{ toYaml . | nindent 4 }}
   {{- end }}

@@ -21,7 +21,8 @@ dependencies:
     version: 4.20.0
     repository: https://jaegertracing.github.io/helm-charts
     condition: jaeger.enabled
-  - name: authguard
-    version: 1.0.1
-    repository: oci://ghcr.io/wl4g/charts
-    condition: authguard.enabled
+  - name: authguard-charts
+    alias: authguard-middleware
+    version: 2.3.5
+    repository: oci://ghcr.io/wl4g
+    condition: authguard-middleware.enabled

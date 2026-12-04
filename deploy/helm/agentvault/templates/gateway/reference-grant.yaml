@@ -1,0 +1,19 @@
+{{- $backend := .Values.agentvault.backend -}}
+{{- $namespace := $backend.route.gatewayNamespace -}}
+{{- if and $backend.enabled $backend.route.enabled (eq (include "agentvault.authguardEnabled" .) "true") $namespace (ne $namespace .Release.Namespace) }}
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: {{ include "agentvault.fullname" . }}-authguard-policy
+  labels:
+    {{- include "agentvault.labels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: {{ $namespace | quote }}
+  to:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "agentvault.fullname" . }}-api
+{{- end }}

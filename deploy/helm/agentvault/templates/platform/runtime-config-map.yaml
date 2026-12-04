@@ -1,3 +1,4 @@
+{{- if .Values.agentvault.backend.enabled }}
 {{- $config := index .Values.agentvault "agentvault-config" -}}
 {{- if $config }}
 apiVersion: v1
@@ -9,4 +10,6 @@ metadata:
 data:
   agentvault.yaml: |
 {{- tpl $config . | nindent 4 }}
+{{- end }}
+
 {{- end }}

@@ -8,9 +8,15 @@ import { RuntimePage } from './pages/RuntimePage'
 import { ScenariosPage } from './pages/ScenariosPage'
 import { TransactionsPage } from './pages/TransactionsPage'
 import { WalletsPage } from './pages/WalletsPage'
+import { AuthguardProvider, useAuthguard } from './security/authguard'
 
 export function App() {
-  return <Routes>
+  return <AuthguardProvider><DashboardRoutes /></AuthguardProvider>
+}
+
+function DashboardRoutes() {
+  const workspace = useAuthguard()
+  return <Routes location={workspace.renderLocation}>
     <Route element={<DashboardLayout />}>
       <Route index element={<OverviewPage />} />
       <Route path="payer" element={<TransactionsPage direction="outbound" />} />

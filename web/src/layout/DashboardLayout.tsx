@@ -1,8 +1,9 @@
 import {
   Activity, ArrowDownLeft, ArrowUpRight, BookOpenCheck, Boxes, CircleGauge,
-  Landmark, Network, PanelLeftClose, Scale, Users, WalletCards,
+  Landmark, Network, PanelLeftClose, Scale, ShieldCheck, Users, WalletCards,
 } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
+import { AuthguardAccess, AuthguardProfile, useAuthguard } from '../security/authguard'
 
 const transactionLinks = [
   { to: '/payer', label: 'Payer transactions', icon: ArrowUpRight },
@@ -22,8 +23,10 @@ const operationsLinks = [
 ]
 
 export function DashboardLayout() {
-  return <div className="app-shell">
-    <aside className="sidebar">
+  const workspace = useAuthguard()
+  const access = workspace.access
+  return <div className={`app-shell${access ? ' access-management' : ''}`} data-agentvault-theme={workspace.effectiveTheme}>
+    {!access && <aside className="sidebar">
       <NavLink to="/" className="brand" aria-label="AgentVault overview">
         <span><Landmark /></span>
         <div><b>AgentVault</b><small>PAYMENT OPERATIONS</small></div>
@@ -36,15 +39,17 @@ export function DashboardLayout() {
         {governanceLinks.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to}><Icon />{label}</NavLink>)}
         <p>PLATFORM</p>
         {operationsLinks.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to}><Icon />{label}</NavLink>)}
+        <NavLink to="/access-management" state={{ backgroundLocation: workspace.location }}><ShieldCheck />{workspace.locale.startsWith('zh_') ? '访问管理' : 'Access Management'}</NavLink>
       </nav>
       <div className="trust-card"><Boxes /><b>Trust boundary</b><p>Identity is established upstream by AuthGuard + Envoy, or explicitly disabled by deployment policy.</p></div>
-    </aside>
+    </aside>}
     <main>
       <header className="topbar">
         <div className="context"><PanelLeftClose /><span>Enterprise machine-payment middleware</span></div>
-        <div className="auth-mode"><i /> same-origin identity</div>
+        <div className="topbar-actions"><div className="auth-mode"><i /> same-origin identity</div><AuthguardProfile /></div>
       </header>
-      <div className="page"><Outlet /></div>
+      <div className="page" hidden={access}><Outlet /></div>
+      {access && <div className="page access-page"><AuthguardAccess /></div>}
     </main>
   </div>
 }

@@ -335,26 +335,30 @@ class E2ES20PurchaseVerifier:
                 raise
 
         def initialize_full(self, payer_language: str, payee_language: str) -> None:
-            self._dependency_initialize("payee", include_solana=False)
-            self._dependency_health("payee", include_solana=False)
-            self._full(
-                payer_language, payee_language, "up", "--no-deps", "agentvault-import"
-            )
-            self._full(
-                payer_language, payee_language, "up", "-d", "--no-deps", "agentvault"
-            )
-            self._wait_http(self._url("E2E_AGENTVAULT_MGMT_PORT", "/readyz"), 90)
-            self._full(
-                payer_language,
-                payee_language,
-                "up",
-                "-d",
-                "--no-deps",
-                f"marketpulse-{payee_language}",
-                "admin-ui",
-            )
-            self._wait_http(self._url("E2E_MARKETPULSE_PORT", "/healthz"), 60)
-            self._wait_http(self._url("E2E_QUANTSTREAM_UI_PORT", "/healthz"), 60)
+            try:
+                self._dependency_initialize("payee", include_solana=False)
+                self._dependency_health("payee", include_solana=False)
+                self._full(
+                    payer_language, payee_language, "up", "--no-deps", "agentvault-import"
+                )
+                self._full(
+                    payer_language, payee_language, "up", "-d", "--no-deps", "agentvault"
+                )
+                self._wait_http(self._url("E2E_AGENTVAULT_MGMT_PORT", "/readyz"), 90)
+                self._full(
+                    payer_language,
+                    payee_language,
+                    "up",
+                    "-d",
+                    "--no-deps",
+                    f"marketpulse-{payee_language}",
+                    "admin-ui",
+                )
+                self._wait_http(self._url("E2E_MARKETPULSE_PORT", "/healthz"), 60)
+                self._wait_http(self._url("E2E_QUANTSTREAM_UI_PORT", "/healthz"), 60)
+            except BaseException:
+                self._diagnostics(payer_language, payee_language)
+                raise
 
         def verify_full(
             self, payer_language: str, payee_language: str
@@ -438,10 +442,14 @@ class E2ES20PurchaseVerifier:
                 raise
 
         def initialize_full(self, payer_language: str, payee_language: str) -> None:
-            self._initialize_base()
-            self._install_agentvault()
-            self._install_payee(payee_language)
-            self._install_admin_ui(payer_language)
+            try:
+                self._initialize_base()
+                self._install_agentvault()
+                self._install_payee(payee_language)
+                self._install_admin_ui(payer_language)
+            except BaseException:
+                self._diagnostics(payer_language, payee_language)
+                raise
 
         def verify_full(
             self, payer_language: str, payee_language: str

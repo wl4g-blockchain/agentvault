@@ -14,7 +14,16 @@ class DirtyArtifactsCleanupTest(unittest.TestCase):
     PACKAGES = ("agentvault", "agentvault-web", "agentvault-charts")
 
     def run_cleanup(
-        self, versions, *, merged=True, owner_type="User", failure="", pr="14"
+        self,
+        versions,
+        *,
+        merged=True,
+        owner_type="User",
+        failure="",
+        pr="14",
+        history=False,
+        merged_prs=None,
+        merged_commits=None,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -27,6 +36,8 @@ class DirtyArtifactsCleanupTest(unittest.TestCase):
                         "merged": merged,
                         "owner_type": owner_type,
                         "failure": failure,
+                        "merged_prs": merged_prs or {},
+                        "merged_commits": merged_commits or {},
                     }
                 )
             )
@@ -44,8 +55,12 @@ if s['failure'] and s['failure'] in endpoint:
     sys.exit(1)
 if '--method' in args:
     sys.exit(0)
-if '/pulls/' in endpoint:
-    value = {'merged': s['merged']}
+if '/commits/' in endpoint:
+    sha = endpoint.split('/commits/', 1)[1].split('/')[0]
+    value = [{'merged_at': '2026-12-04T00:00:00Z'}] if s['merged_commits'].get(sha) else []
+elif '/pulls/' in endpoint:
+    number = endpoint.rsplit('/', 1)[-1]
+    value = {'merged': s['merged_prs'].get(number, s['merged'])}
 elif endpoint.startswith('/users/') and '/packages/' not in endpoint:
     value = {'type': s['owner_type']}
 else:
@@ -70,6 +85,7 @@ print(json.dumps(value))
                     "PATH": f"{root}:{os.environ['PATH']}",
                     "TEST_STATE": str(state),
                     "TEST_CALLS": str(calls),
+                    "CLEANUP_MERGED_HISTORY": str(history).lower(),
                 },
                 text=True,
                 capture_output=True,
@@ -146,6 +162,48 @@ print(json.dumps(value))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.deleted(history), [])
                 self.assertIn("Refusing to delete", result.stdout)
+
+    def test_history_cleans_only_confirmed_merged_dirty_tags(self):
+        versions = [
+            [
+                self.version(1, "dirty-pr13-1234abcd"),
+                self.version(2, "0.1.0-dirty.pr13.g1234abcd"),
+                self.version(3, "dirty-abcdef12"),
+                self.version(4, "dirty-pr15-1234abcd"),
+                self.version(5, "dirty-deadbeef"),
+                self.version(6, "3.1.0", "latest"),
+                self.version(7),
+            ]
+        ]
+        result, calls = self.run_cleanup(
+            versions,
+            history=True,
+            merged_prs={"13": True, "15": False},
+            merged_commits={"abcdef12": True},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.deleted(calls)), 9)
+        self.assertTrue(
+            all(
+                endpoint.rsplit("/", 1)[-1] in ("1", "2", "3")
+                for endpoint in self.deleted(calls)
+            )
+        )
+
+    def test_history_rejects_shared_formal_tags_and_failed_ownership_queries(self):
+        for failure, tags in (
+            ("", ("dirty-abcdef12", "3.0.1")),
+            ("/commits/", ("dirty-abcdef12",)),
+        ):
+            with self.subTest(failure=failure):
+                result, calls = self.run_cleanup(
+                    [[self.version(1, *tags)]],
+                    history=True,
+                    failure=failure,
+                    merged_commits={"abcdef12": True},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.deleted(calls), [])
 
     def test_unmerged_or_invalid_pr_cannot_delete_packages(self):
         for arguments in ({"merged": False}, {"pr": "0"}, {"pr": "14/versions"}):
