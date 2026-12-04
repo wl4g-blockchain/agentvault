@@ -17,10 +17,10 @@ const kubernetesE2eSummary = process.env.AGENTVAULT_E2E_KUBERNETES_SUMMARY_BASE6
 const kubernetesE2eEvidenceUrl = process.env.AGENTVAULT_E2E_KUBERNETES_EVIDENCE_URL;
 const headSha = process.env.AGENTVAULT_HEAD_SHA;
 const releaseResult = process.env.AGENTVAULT_RELEASE_RESULT;
+const cleanupResult = process.env.AGENTVAULT_CLEANUP_RESULT;
 const prepareResult = process.env.AGENTVAULT_PREPARE_RESULT;
 const releaseVersion = process.env.AGENTVAULT_RELEASE_VERSION;
 const releaseTag = process.env.AGENTVAULT_RELEASE_TAG;
-const shouldRelease = process.env.AGENTVAULT_SHOULD_RELEASE;
 const runId = process.env.GITHUB_RUN_ID;
 const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
 const dryRun = process.env.AGENTVAULT_COMMENT_DRY_RUN === "true";
@@ -42,6 +42,7 @@ const repositoryApi = `https://api.github.com/repos/${owner}/${repo}`;
 const apiBase = `https://api.github.com/repos/${owner}/${repo}/issues/${pullRequest}/comments`;
 const runtimeImage = `ghcr.io/${owner}/agentvault`;
 const webImage = `ghcr.io/${owner}/agentvault-web`;
+const chartImage = `oci://ghcr.io/${owner}/agentvault-charts`;
 
 const resultIcon = (result) => {
   if (result === "success") return "✅";
@@ -222,7 +223,10 @@ const renderCi = () => {
   details.push(`- Build / UT / IT: ${resultIcon(buildResult)} ${displayResult(buildResult)}`);
   if (buildResult === "success" && dirtyTag) {
     details.push("", "### PR artifacts", "", `- Runtime: \`${runtimeImage}:${dirtyTag}\``, `- Web: \`${webImage}:${dirtyTag}\``);
-    if (dirtyChartVersion) details.push(`- Helm chart: [\`agentvault-${dirtyChartVersion}.tgz\`](${artifactUrl})`);
+    if (dirtyChartVersion) {
+      details.push(`- Helm chart: \`${chartImage} --version ${dirtyChartVersion}\``);
+      details.push(`- Chart archive: [\`agentvault-charts-${dirtyChartVersion}.tgz\`](${artifactUrl})`);
+    }
   }
 
   if (phase === "build") {
@@ -265,7 +269,7 @@ const renderRelease = () => {
   ];
 
   if (phase === "started") {
-    details.push("- Status: ⏳ Release started; evaluating the merged PR title and preparing immutable artifacts.");
+    details.push("- Status: ⏳ Release started; verifying PR CI and promoting the tested artifacts.");
     return details.join("\n");
   }
   if (prepareResult && prepareResult !== "success") {
@@ -277,11 +281,6 @@ const renderRelease = () => {
     details.push("", message);
     return details.join("\n");
   }
-  if (shouldRelease !== "true") {
-    details.push("- Status: ⏭️ No release. Only merged PR titles beginning with `refactor:`, `feat:`, `fix:`, or `ci:` publish artifacts.");
-    return details.join("\n");
-  }
-
   details.push(`- Version: \`${releaseVersion}\` (${releaseTag})`);
   if (releaseResult === "success") {
     details.push(
@@ -290,10 +289,13 @@ const renderRelease = () => {
       "",
       `- Runtime: \`${runtimeImage}:${releaseVersion}\``,
       `- Web: \`${webImage}:${releaseVersion}\``,
-      `- Helm chart: \`oci://ghcr.io/${owner}/charts/agentvault --version ${releaseVersion}\``,
+      `- Helm chart: \`${chartImage} --version ${releaseVersion}\``,
       `- Release: [${releaseTag}](https://github.com/${repository}/releases/tag/${releaseTag})`,
       "",
-      "**Release completed successfully.**",
+      `- Dirty artifact cleanup: ${resultIcon(cleanupResult)} ${displayResult(cleanupResult)}`,
+      "",
+      cleanupResult === "success" ? "**Release completed successfully.**"
+        : `**Artifacts published; dirty artifact cleanup did not complete successfully.** Review the [Actions log](${runUrl}).`,
     );
   } else if (releaseResult === "cancelled") {
     details.push("", "**Release publishing was cancelled before completion; this is not a build failure.**");

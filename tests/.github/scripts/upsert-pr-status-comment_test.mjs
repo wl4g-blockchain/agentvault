@@ -8,7 +8,7 @@ const runUrl = "https://github.com/example/agentvault/actions/runs/123";
 const dockerArtifact = `${runUrl}/artifacts/456`;
 const kubernetesArtifact = `${runUrl}/artifacts/789`;
 const baseEnvironment = {
-  GITHUB_REPOSITORY: "example/agentvault",
+  GITHUB_REPOSITORY: "wl4g-blockchain/agentvault",
   GH_TOKEN: "test-token-not-sent",
   GITHUB_RUN_ID: "123",
   GITHUB_RUN_ATTEMPT: "2",
@@ -25,8 +25,8 @@ const baseEnvironment = {
   AGENTVAULT_E2E_KUBERNETES_RESULT: "success",
   AGENTVAULT_E2E_KUBERNETES_SUMMARY_BASE64: "",
   AGENTVAULT_E2E_KUBERNETES_EVIDENCE_URL: kubernetesArtifact,
-  AGENTVAULT_DIRTY_TAG: "dirty-headsha",
-  AGENTVAULT_DIRTY_CHART_VERSION: "0.1.0-dirty.headsha",
+  AGENTVAULT_DIRTY_TAG: "dirty-pr4-1234abcd",
+  AGENTVAULT_DIRTY_CHART_VERSION: "0.1.0-dirty.pr4.g1234abcd",
 };
 
 const encode = (value) => Buffer.from(value).toString("base64");
@@ -237,10 +237,32 @@ test("updates the bot marker once and does not overwrite another account's comme
 
 test("release comments keep their own marker and artifact rendering", () => {
   const output = run({
-    AGENTVAULT_COMMENT_KIND:"release", AGENTVAULT_PREPARE_RESULT:"success", AGENTVAULT_SHOULD_RELEASE:"true",
+    AGENTVAULT_COMMENT_KIND:"release", AGENTVAULT_PREPARE_RESULT:"success", AGENTVAULT_CLEANUP_RESULT:"success",
     AGENTVAULT_RELEASE_RESULT:"success", AGENTVAULT_RELEASE_VERSION:"0.2.0", AGENTVAULT_RELEASE_TAG:"v0.2.0",
   });
   assert.ok(output.includes("<!-- agentvault-release-status -->"));
   assert.ok(output.includes("**Release completed successfully.**"));
+  assert.ok(output.includes("ghcr.io/wl4g-blockchain/agentvault:0.2.0"));
+  assert.ok(output.includes("oci://ghcr.io/wl4g-blockchain/agentvault-charts --version 0.2.0"));
   assert.ok(!output.includes("Kubernetes E2E"));
+});
+
+test("published artifacts with incomplete cleanup cannot report release success", () => {
+  for (const result of ["failure", "cancelled", "skipped", ""]) {
+    const output = run({
+      AGENTVAULT_COMMENT_KIND:"release", AGENTVAULT_PREPARE_RESULT:"success",
+      AGENTVAULT_RELEASE_RESULT:"success", AGENTVAULT_CLEANUP_RESULT:result,
+      AGENTVAULT_RELEASE_VERSION:"0.2.0", AGENTVAULT_RELEASE_TAG:"v0.2.0",
+    });
+    assert.ok(!output.includes("**Release completed successfully.**"));
+    assert.ok(output.includes("dirty artifact cleanup did not complete successfully"));
+  }
+});
+
+test("CI lists the OCI chart and downloadable archive in the fixed release namespace", () => {
+  const output = run();
+  assert.ok(output.includes("ghcr.io/wl4g-blockchain/agentvault:dirty-pr4-1234abcd"));
+  assert.ok(output.includes("ghcr.io/wl4g-blockchain/agentvault-web:dirty-pr4-1234abcd"));
+  assert.ok(output.includes("oci://ghcr.io/wl4g-blockchain/agentvault-charts --version 0.1.0-dirty.pr4.g1234abcd"));
+  assert.ok(output.includes("agentvault-charts-0.1.0-dirty.pr4.g1234abcd.tgz"));
 });

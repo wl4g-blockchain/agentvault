@@ -9,13 +9,20 @@ concurrency:
   group: agentvault-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
+
 jobs:
-  web-arm64:
-    name: Verify web image (arm64)
+  build-arm64:
+    name: Build and verify arm64 images
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 90
     permissions:
       contents: read
+      packages: write
+    outputs:
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+      web_digest: ${{ steps.web.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,30 +35,59 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build native arm64 web image
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push arm64 runtime digest
+        id: runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            RUST_BUILDER_IMAGE=${{ env.RUST_BUILDER_IMAGE }}
+            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g-blockchain/agentvault,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          cache-from: type=gha,scope=agentvault-runtime-arm64
+          cache-to: type=gha,mode=max,scope=agentvault-runtime-arm64,ignore-error=true
+
+      - name: Build and push arm64 web digest
+        id: web
         uses: docker/build-push-action@v6
         with:
           context: web
           file: web/Dockerfile
           platforms: linux/arm64
-          load: true
-          tags: agentvault-web:ci-arm64
           build-args: |
             NODE_IMAGE=${{ env.NODE_IMAGE }}
             WEB_IMAGE=${{ env.WEB_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g-blockchain/agentvault-web,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=agentvault-web-arm64
           cache-to: type=gha,mode=max,scope=agentvault-web-arm64,ignore-error=true
 
       - name: Verify native runtime and generated assets
+        env:
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
         run: |
+          docker run --rm --platform linux/arm64 "ghcr.io/wl4g-blockchain/agentvault@${RUNTIME_DIGEST}" --version
           docker run --rm --platform linux/arm64 \
-            --entrypoint sh agentvault-web:ci-arm64 -ec \
+            --entrypoint sh "ghcr.io/wl4g-blockchain/agentvault-web@${WEB_DIGEST}" -ec \
             'test "$(uname -m)" = aarch64 && test -s /usr/share/nginx/html/index.html && nginx -t'
 
   build-and-test:
     name: Build and test
-    needs: web-arm64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       actions: read
@@ -68,6 +104,8 @@ jobs:
     outputs:
       dirty_tag: ${{ steps.dirty-tag.outputs.value }}
       dirty_chart_version: ${{ steps.dirty-tag.outputs.chart_version }}
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+      web_digest: ${{ steps.web.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,12 +138,13 @@ jobs:
         id: dirty-tag
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           short_sha="${HEAD_SHA:0:8}"
           base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/agentvault/Chart.yaml)
           test -n "${base_chart_version}"
-          echo "value=dirty-${short_sha}" >> "$GITHUB_OUTPUT"
-          echo "chart_version=${base_chart_version}-dirty.${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "value=dirty-pr${PR_NUMBER}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "chart_version=${base_chart_version}-dirty.pr${PR_NUMBER}.g${short_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Configure shared E2E images
         run: python3 use-cases/marketpulse-feed-subscription/util/images.py >> "$GITHUB_ENV"
@@ -120,11 +159,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push dirty runtime image
+        id: runtime
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
-          push: true
           platforms: linux/amd64
           build-args: |
             BUILDKIT_SYNTAX=${{ env.BUILDKIT_SYNTAX }}
@@ -133,16 +172,17 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
             org.opencontainers.image.version=${{ steps.dirty-tag.outputs.value }}
-          tags: ghcr.io/${{ github.repository_owner }}/agentvault:${{ steps.dirty-tag.outputs.value }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g-blockchain/agentvault,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=agentvault-runtime-amd64
           cache-to: type=gha,mode=max,scope=agentvault-runtime-amd64,ignore-error=true
 
       - name: Build and push dirty web image
+        id: web
         uses: docker/build-push-action@v6
         with:
           context: web
           file: web/Dockerfile
-          push: true
           platforms: linux/amd64
           build-args: |
             BUILDKIT_SYNTAX=${{ env.BUILDKIT_SYNTAX }}
@@ -151,7 +191,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
             org.opencontainers.image.version=${{ steps.dirty-tag.outputs.value }}
-          tags: ghcr.io/${{ github.repository_owner }}/agentvault-web:${{ steps.dirty-tag.outputs.value }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g-blockchain/agentvault-web,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=agentvault-web-amd64
           cache-to: type=gha,mode=max,scope=agentvault-web-amd64,ignore-error=true
 
@@ -185,6 +226,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -262,6 +306,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/use-cases/marketpulse-feed-subscription
         run: |
           node --test tests/.github/scripts/upsert-pr-status-comment_test.mjs
+          python3 -m unittest discover -s tests/.github/scripts -p '*_test.py' -v
           python3 -m unittest discover \
             -s tests/use-cases/marketpulse-feed-subscription/util -p '*_test.py' -v
           python3 -m unittest discover \
@@ -278,6 +323,7 @@ jobs:
         env:
           CHART_VERSION: ${{ steps.dirty-tag.outputs.chart_version }}
           DIRTY_TAG: ${{ steps.dirty-tag.outputs.value }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p dist
           helm dependency list deploy/helm/agentvault
@@ -286,20 +332,58 @@ jobs:
             --destination dist \
             --version "${CHART_VERSION}" \
             --app-version "${DIRTY_TAG}"
-          helm show chart "dist/agentvault-${CHART_VERSION}.tgz" >/dev/null
+          helm lint "dist/agentvault-charts-${CHART_VERSION}.tgz"
+          helm template agentvault "dist/agentvault-charts-${CHART_VERSION}.tgz" >/dev/null
+          echo "${GH_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          helm push "dist/agentvault-charts-${CHART_VERSION}.tgz" oci://ghcr.io/wl4g-blockchain
 
       - name: Upload dirty Helm chart
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: agentvault-chart-${{ steps.dirty-tag.outputs.value }}
-          path: dist/agentvault-${{ steps.dirty-tag.outputs.chart_version }}.tgz
+          path: dist/agentvault-charts-${{ steps.dirty-tag.outputs.chart_version }}.tgz
           if-no-files-found: error
           retention-days: 14
 
+  publish-dirty:
+    name: Publish dirty artifacts
+    needs: [build-and-test, build-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      dirty_tag: ${{ needs.build-and-test.outputs.dirty_tag }}
+      dirty_chart_version: ${{ needs.build-and-test.outputs.dirty_chart_version }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish both multi-architecture dirty indexes
+        env:
+          DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUNTIME_AMD64: ${{ needs.build-and-test.outputs.runtime_digest }}
+          RUNTIME_ARM64: ${{ needs.build-arm64.outputs.runtime_digest }}
+          WEB_AMD64: ${{ needs.build-and-test.outputs.web_digest }}
+          WEB_ARM64: ${{ needs.build-arm64.outputs.web_digest }}
+        run: |
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.revision=${HEAD_SHA}" \
+            --tag "ghcr.io/wl4g-blockchain/agentvault:${DIRTY_TAG}" \
+            "ghcr.io/wl4g-blockchain/agentvault@${RUNTIME_AMD64}" "ghcr.io/wl4g-blockchain/agentvault@${RUNTIME_ARM64}"
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.revision=${HEAD_SHA}" \
+            --tag "ghcr.io/wl4g-blockchain/agentvault-web:${DIRTY_TAG}" \
+            "ghcr.io/wl4g-blockchain/agentvault-web@${WEB_AMD64}" "ghcr.io/wl4g-blockchain/agentvault-web@${WEB_ARM64}"
+
   comment-build:
     name: Report build result
-    needs: build-and-test
+    needs: [build-and-test, publish-dirty]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -319,7 +403,7 @@ jobs:
           AGENTVAULT_COMMENT_PHASE: build
           AGENTVAULT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           AGENTVAULT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          AGENTVAULT_BUILD_RESULT: ${{ needs.build-and-test.result }}
+          AGENTVAULT_BUILD_RESULT: ${{ needs.build-and-test.result == 'success' && needs.publish-dirty.result || needs.build-and-test.result }}
           AGENTVAULT_DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
           AGENTVAULT_DIRTY_CHART_VERSION: ${{ needs.build-and-test.outputs.dirty_chart_version }}
         run: |
@@ -328,7 +412,7 @@ jobs:
 
   e2e-docker:
     name: Docker MarketPulse SDK Matrix E2E
-    needs: build-and-test
+    needs: publish-dirty
     runs-on: ${{ vars.AGENTVAULT_E2E_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 180
     permissions:
@@ -338,9 +422,9 @@ jobs:
       summary_base64: ${{ steps.summary.outputs.base64 }}
       evidence_url: ${{ steps.evidence.outputs.artifact-url }}
     env:
-      E2E_AGENTVAULT_IMAGE: ghcr.io/${{ github.repository_owner }}/agentvault:${{ needs.build-and-test.outputs.dirty_tag }}
+      E2E_AGENTVAULT_IMAGE: ghcr.io/wl4g-blockchain/agentvault:${{ needs.publish-dirty.outputs.dirty_tag }}
       E2E_RUNNER_PREBUILT_AGENTVAULT: "1"
-      E2E_AGENTVAULT_WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/agentvault-web:${{ needs.build-and-test.outputs.dirty_tag }}
+      E2E_AGENTVAULT_WEB_IMAGE: ghcr.io/wl4g-blockchain/agentvault-web:${{ needs.publish-dirty.outputs.dirty_tag }}
       E2E_RUNNER_PREBUILT_WEB: "1"
     steps:
       - name: Reclaim ephemeral runner disk
@@ -416,14 +500,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: marketpulse-e2e-docker-${{ needs.build-and-test.outputs.dirty_tag }}
+          name: marketpulse-e2e-docker-${{ needs.publish-dirty.outputs.dirty_tag }}
           path: use-cases/marketpulse-feed-subscription/reports/
           if-no-files-found: error
           retention-days: 14
 
   e2e-kubernetes:
     name: Kubernetes MarketPulse SDK Matrix E2E
-    needs: build-and-test
+    needs: publish-dirty
     # Pin the host OS: Ubuntu 26 changes sudo and AppArmor behavior for K3s.
     # https://github.com/k3s-io/k3s/issues/14915
     # https://github.com/containerd/containerd/issues/14485
@@ -436,16 +520,16 @@ jobs:
       summary_base64: ${{ steps.summary.outputs.base64 }}
       evidence_url: ${{ steps.evidence.outputs.artifact-url }}
     env:
-      E2E_AGENTVAULT_IMAGE: ghcr.io/${{ github.repository_owner }}/agentvault:${{ needs.build-and-test.outputs.dirty_tag }}
+      E2E_AGENTVAULT_IMAGE: ghcr.io/wl4g-blockchain/agentvault:${{ needs.publish-dirty.outputs.dirty_tag }}
       E2E_RUNNER_PREBUILT_AGENTVAULT: "1"
-      E2E_AGENTVAULT_WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/agentvault-web:${{ needs.build-and-test.outputs.dirty_tag }}
+      E2E_AGENTVAULT_WEB_IMAGE: ghcr.io/wl4g-blockchain/agentvault-web:${{ needs.publish-dirty.outputs.dirty_tag }}
       E2E_RUNNER_PREBUILT_WEB: "1"
       KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-      E2E_QUANTSTREAM_UI_IMAGE: localhost/quantstream-admin-ui-e2e:${{ needs.build-and-test.outputs.dirty_tag }}
-      E2E_MARKETPULSE_RUST_IMAGE: localhost/marketpulse-rust-e2e:${{ needs.build-and-test.outputs.dirty_tag }}
-      E2E_MARKETPULSE_GOLANG_IMAGE: localhost/marketpulse-golang-e2e:${{ needs.build-and-test.outputs.dirty_tag }}
-      E2E_QUANTSTREAM_RUST_IMAGE: localhost/quantstream-ingestor-rust-e2e:${{ needs.build-and-test.outputs.dirty_tag }}
-      E2E_QUANTSTREAM_GOLANG_IMAGE: localhost/quantstream-ingestor-golang-e2e:${{ needs.build-and-test.outputs.dirty_tag }}
+      E2E_QUANTSTREAM_UI_IMAGE: localhost/quantstream-admin-ui-e2e:${{ needs.publish-dirty.outputs.dirty_tag }}
+      E2E_MARKETPULSE_RUST_IMAGE: localhost/marketpulse-rust-e2e:${{ needs.publish-dirty.outputs.dirty_tag }}
+      E2E_MARKETPULSE_GOLANG_IMAGE: localhost/marketpulse-golang-e2e:${{ needs.publish-dirty.outputs.dirty_tag }}
+      E2E_QUANTSTREAM_RUST_IMAGE: localhost/quantstream-ingestor-rust-e2e:${{ needs.publish-dirty.outputs.dirty_tag }}
+      E2E_QUANTSTREAM_GOLANG_IMAGE: localhost/quantstream-ingestor-golang-e2e:${{ needs.publish-dirty.outputs.dirty_tag }}
     steps:
       - name: Reclaim ephemeral runner disk
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -558,7 +642,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: marketpulse-e2e-kubernetes-${{ needs.build-and-test.outputs.dirty_tag }}
+          name: marketpulse-e2e-kubernetes-${{ needs.publish-dirty.outputs.dirty_tag }}
           path: use-cases/marketpulse-feed-subscription/reports/
           if-no-files-found: error
           retention-days: 14
@@ -572,7 +656,7 @@ jobs:
 
   comment-final:
     name: Report PR CI result
-    needs: [build-and-test, comment-build, e2e-docker, e2e-kubernetes]
+    needs: [build-and-test, build-arm64, publish-dirty, comment-build, e2e-docker, e2e-kubernetes]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -592,7 +676,7 @@ jobs:
           AGENTVAULT_COMMENT_PHASE: final
           AGENTVAULT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           AGENTVAULT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          AGENTVAULT_BUILD_RESULT: ${{ needs.build-and-test.result }}
+          AGENTVAULT_BUILD_RESULT: ${{ needs.build-and-test.result == 'success' && needs.publish-dirty.result || needs.build-and-test.result }}
           AGENTVAULT_E2E_DOCKER_RESULT: ${{ needs.e2e-docker.result }}
           AGENTVAULT_E2E_DOCKER_SUMMARY_BASE64: ${{ needs.e2e-docker.outputs.summary_base64 }}
           AGENTVAULT_E2E_DOCKER_EVIDENCE_URL: ${{ needs.e2e-docker.outputs.evidence_url }}

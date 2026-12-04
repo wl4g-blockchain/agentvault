@@ -1,5 +1,13 @@
 # AgentVault Helm Chart
 
+The published OCI reference is `oci://ghcr.io/wl4g-blockchain/agentvault-charts`.
+Its chart `version`, `appVersion`, runtime image and web image share the same
+release version. PR CI publishes `0.1.0-dirty.pr<PR>.g<SHA8>` chart versions with
+`appVersion=dirty-pr<PR>-<SHA8>`. Release promotion repackages that tested chart
+with formal version metadata; dependencies, templates and values are reused.
+The chart remains in `deploy/helm/agentvault/`, and the resource name helper
+keeps the `agentvault` workload names and selectors stable.
+
 Templates follow workload ownership rather than Kubernetes-kind flat files:
 
 ```text
