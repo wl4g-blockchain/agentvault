@@ -135,11 +135,20 @@ for setup, protocol profiles, recovery checks, screenshots, and cleanup.
 |---|---|---|
 | Runtime | `ghcr.io/wl4g-blockchain/agentvault:<version>` | `serve` and `console`; combined or independent Payer/Payee roles |
 | Web UI | `ghcr.io/wl4g-blockchain/agentvault-web:<version>` | Static React operations Dashboard |
-| Helm chart | `oci://ghcr.io/wl4g-blockchain/charts/agentvault:<version>` | Gateway, backend, Dashboard, and middleware dependencies |
+| Helm chart | `oci://ghcr.io/wl4g-blockchain/agentvault-charts:<version>` | Gateway, backend, Dashboard, and middleware dependencies |
 
 Linux AMD64 binary archives are available on the [Releases page](https://github.com/wl4g-blockchain/agentvault/releases).
-The [release workflow](.github/workflows/release.yml) publishes versioned artifacts
-after all builds succeed, then pulls them back for verification.
+Each PR update cancels its previous CI run, builds AMD64/ARM64 dirty images and
+an OCI chart, and runs unit, integration, Docker and Kubernetes E2E tests.
+After merge, the [release workflow](.github/workflows/release.yml) promotes the
+latest tested PR artifacts without rebuilding, verifies them, then deletes that
+PR's dirty image indexes and chart versions, including superseded commits.
+Runtime, Web and chart use one release version; image `latest` tags point to it.
+`refactor:` increments major, `feat:` minor, and other PR titles patch.
+
+The registry namespace is `wl4g-blockchain`; workflows use the repository's
+`GITHUB_TOKEN`. Active PRs retain dirty artifacts until promotion succeeds;
+untagged platform manifests referenced by releases are kept.
 
 ![AgentVault physical deployment](docs/architecture/assets/agentvault—physical-architecture.png)
 
@@ -163,15 +172,12 @@ The default AuthGuard dependency has its own Secret and bootstrap requirements.
 Configure it alongside AgentVault, including the matching context HMAC key, as
 described in the [Helm chart guide](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets).
 
-Then install an immutable chart version; this example uses release 3.0.1:
+Set `AGENTVAULT_VERSION` to a published version from the Releases page, then install:
 
 ```bash
-export AGENTVAULT_VERSION=3.0.1
-helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/charts/agentvault \
-  --version "$AGENTVAULT_VERSION" \
+helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/agentvault-charts \
+  --version "${AGENTVAULT_VERSION:?Set AGENTVAULT_VERSION to a published release version}" \
   --namespace "$AGENTVAULT_NAMESPACE" \
-  --set agentvault.backend.image.repository=ghcr.io/wl4g-blockchain/agentvault \
-  --set agentvault.frontend.image.repository=ghcr.io/wl4g-blockchain/agentvault-web \
   --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 

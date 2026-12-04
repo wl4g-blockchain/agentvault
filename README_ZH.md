@@ -112,10 +112,18 @@ Solana、MPP Tempo 和 A2A 使用独立场景与证据。Runner 默认保留环�
 |---|---|---|
 | Runtime | `ghcr.io/wl4g-blockchain/agentvault:<version>` | `serve`、`console`；组合或独立的 Payer/Payee 角色 |
 | Web UI | `ghcr.io/wl4g-blockchain/agentvault-web:<version>` | 静态 React 运维 Dashboard |
-| Helm Chart | `oci://ghcr.io/wl4g-blockchain/charts/agentvault:<version>` | 网关、后端、Dashboard 和中间件依赖 |
+| Helm Chart | `oci://ghcr.io/wl4g-blockchain/agentvault-charts:<version>` | 网关、后端、Dashboard 和中间件依赖 |
 
 Linux AMD64 二进制压缩包见 [Releases](https://github.com/wl4g-blockchain/agentvault/releases)。
-[发布流水线](.github/workflows/release.yml) 在全部构建成功后发布版本产物，再拉回验证。
+PR 每次更新会取消此前 CI，构建 AMD64/ARM64 dirty 镜像和 OCI Chart，
+执行单元、集成以及 Docker、Kubernetes E2E 测试。
+合并后，[发布流水线](.github/workflows/release.yml) 直接晋升该 PR 最新通过验收的产物，
+不重新构建；验证正式产物后，删除该 PR 各次提交的 dirty 镜像索引和 Chart 版本。
+Runtime、Web 与 Chart 共用一个正式版本号，镜像 `latest` 指向该版本。
+`refactor:` 升级主版本，`feat:` 升级次版本，其余 PR 标题升级补丁版本。
+
+镜像命名空间为 `wl4g-blockchain`，工作流使用仓库自带的 `GITHUB_TOKEN`。
+活跃 PR 的 dirty 产物保留至晋升成功；正式索引引用的无标签平台清单会保留。
 
 ![AgentVault 物理部署](docs/architecture/assets/agentvault—physical-architecture.png)
 
@@ -137,15 +145,12 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
 默认启用的 AuthGuard 依赖有独立 Secret 与初始化要求，需同时完成其配置，并对齐双方的 context HMAC 密钥。
 详见 [Helm 指南](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets)。
 
-随后安装固定版本 Chart，以下以发布版本 3.0.1 为例：
+先将 `AGENTVAULT_VERSION` 设置为 Releases 页面中的已发布版本，再安装：
 
 ```bash
-export AGENTVAULT_VERSION=3.0.1
-helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/charts/agentvault \
-  --version "$AGENTVAULT_VERSION" \
+helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/agentvault-charts \
+  --version "${AGENTVAULT_VERSION:?Set AGENTVAULT_VERSION to a published release version}" \
   --namespace "$AGENTVAULT_NAMESPACE" \
-  --set agentvault.backend.image.repository=ghcr.io/wl4g-blockchain/agentvault \
-  --set agentvault.frontend.image.repository=ghcr.io/wl4g-blockchain/agentvault-web \
   --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 
