@@ -10,6 +10,8 @@ COPY --chown=65532:65532 use-cases/marketpulse-feed-subscription/reports/.runtim
 
 FROM ${E2E_QUANTSTREAM_JAVA_BUILD_IMAGE} AS builder
 WORKDIR /build
+COPY .github/maven-settings.xml /build/maven-settings.xml
+ENV MAVEN_ARGS="--settings /build/maven-settings.xml"
 RUN "${JAVA_HOME}/bin/jlink" \
     --add-modules ALL-MODULE-PATH \
     --strip-debug \
