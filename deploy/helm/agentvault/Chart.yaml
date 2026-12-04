@@ -1,10 +1,12 @@
 apiVersion: v2
-name: agentvault
+name: agentvault-charts
 description: Enterprise AI-agent payment infrastructure
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
 keywords: [agent, payment, x402, mpp, wallet]
+annotations:
+  org.opencontainers.image.source: https://github.com/wl4g-blockchain/agentvault
 dependencies:
   - name: postgresql
     alias: postgres

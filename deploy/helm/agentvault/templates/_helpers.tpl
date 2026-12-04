@@ -1,5 +1,5 @@
 {{- define "agentvault.name" -}}
-{{- default .Chart.Name .Values.agentvault.backend.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- default "agentvault" .Values.agentvault.backend.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "agentvault.fullname" -}}
