@@ -6,7 +6,14 @@ build-backend = "setuptools.build_meta"
 name = "mock-payee-marketpulse-python-service"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["a2a-sdk==0.3.26", "agentvault-sdk==0.1.0", "fastapi>=0.119,<1", "uvicorn>=0.37,<1"]
+dependencies = [
+    "a2a-sdk==0.3.26",
+    "agentvault-sdk==0.1.0",
+    # FastAPI 0.165 uses the positional Logs API removed in OpenTelemetry 1.46.
+    "fastapi==0.165.1",
+    "opentelemetry-api==1.45.3",
+    "uvicorn>=0.37,<1",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
