@@ -1,3 +1,4 @@
+{{- if .Values.agentvault.backend.enabled }}
 {{- $backend := .Values.agentvault.backend -}}
 apiVersion: v1
 kind: Service
@@ -12,3 +13,5 @@ spec:
     app.kubernetes.io/component: server
   ports:
     - { name: api, port: {{ $backend.service.apiPort }}, targetPort: api }
+
+{{- end }}

@@ -4,6 +4,7 @@ server:
   service_name: authguard-authz
   host: 0.0.0.0
   port: 8080
+  authn_port: 8082
   scope_port: 8081
   shutdown_timeout: 15s
   request: { max_message_bytes: 1048576, timeout: 5s }
@@ -25,6 +26,7 @@ mgmt:
 authn:
   challengeTtl: 5m
   providers: {}
+  totp: { enabled: false, credentialEncryptionKey: "", issuer: AgentVault, digits: 6, stepSeconds: 30, skew: 1 }
   applications:
     agentvault:
       hosts: [localhost, agentvault.local]
@@ -34,9 +36,7 @@ authn:
   standalone:
     enabled: false
     issuer: authguard:standalone
-    credentialEncryptionKey: ""
     password: { minLength: 12 }
-    totp: { enabled: false, issuer: AgentVault, digits: 6, stepSeconds: 30, skew: 1 }
     webauthn: { enabled: false, rpId: "", rpOrigin: "", rpName: AgentVault }
   wallet: { enabled: false, domain: "", uri: "", statement: Sign in to AgentVault, rpcTimeout: 5s, chains: { eip155: {}, solana: [], bip122: {} } }
   accountLinking: { strategy: explicit, authoritativeProviders: [], allowLink: {} }

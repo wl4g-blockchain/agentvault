@@ -31,7 +31,7 @@ services:
 
   authguard-authn:
     image: ${HELPER_INTERNAL_AUTHGUARD_IMAGE:?set HELPER_INTERNAL_AUTHGUARD_IMAGE in .env}
-    command: [--config, /etc/authguard/authguard.yaml, authn, --bind, "0.0.0.0:8082"]
+    command: [--config, /etc/authguard/authguard.yaml, authn]
     env_file: ["${HELPER_INTERNAL_ENV_FILE:-.env}"]
     environment: { AUTHGUARD__SERVER__SERVICE_NAME: authguard-authn }
     volumes: ["./config/authguard.yaml:/etc/authguard/authguard.yaml:ro"]
@@ -50,7 +50,7 @@ services:
     depends_on:
       authguard-postgres: { condition: service_healthy }
       authguard-redis: { condition: service_started }
-    expose: [8080, 8081]
+    expose: [8080, 8081, 9090]
     restart: unless-stopped
 
   authguard-web:

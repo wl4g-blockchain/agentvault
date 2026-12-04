@@ -175,16 +175,9 @@ with Path(os.environ['TEST_CALLS']).open('a') as log:
             },
         )
 
-    def test_release_requires_latest_successful_ci_for_this_pr(self):
-        self.configuration["runs"].append(
-            {
-                "id": 101,
-                "run_number": 3,
-                "status": "completed",
-                "conclusion": "failure",
-                "pull_requests": [{"number": 15}],
-            }
-        )
+    def test_release_requires_latest_successful_ci_for_the_tested_head(self):
+        # GitHub clears PR associations after merge; head_sha remains available.
+        self.configuration["runs"][0]["pull_requests"] = []
         result, outputs = self.run_step(
             self.release, "prepare", "Verify the merged tree and successful PR CI"
         )

@@ -25,7 +25,10 @@ names, selectors, ports, routes, security context, checksums or conditions.
 `bootstrap/` remains outside templates because runtime Secrets must exist before
 the chart is installed; Helm never generates payment keys or stores their values.
 
-AuthGuard is a default-on umbrella dependency. The Gateway authenticates and
+AuthGuard **2.3.5** is pinned as the unmodified `authguard-charts` dependency,
+aliased to `authguard-middleware`. Its `enabled` flag defaults to `false` and
+controls ownership by a separate, explicit middleware release. Normal AgentVault
+upgrades cannot upgrade or delete that release. The Gateway authenticates and
 authorizes HTTP requests, then delivers a signed `x-authguard-context` or a
 short-lived `x-authguard-scope-token` to the AgentVault workload adapter. The
 `AGENTVAULT__SERVER__AUTHGUARD__DIRECT_CONTEXT_HMAC_KEY` value in the
@@ -36,9 +39,20 @@ managed AuthGuard secret.
 Direct contexts are verified locally. Token-backed contexts are resolved over
 AuthGuard's internal scope gRPC service; the workload pod carries the
 `authguard.io/scope-client=true` label required by the dependency NetworkPolicy.
-If the dependency fullname is overridden, set
-`agentvault.backend.env.AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__TARGET`
-to its `scope-grpc` service address.
+`authguard-middleware.integration.enabled` controls the application's upstream
+identity boundary independently from dependency installation; it defaults to
+`true`. Set `authguard-middleware.integration.serviceName` to the AuthGuard
+Service name, or its namespace-qualified DNS name for a separate namespace.
+The native scope resolver uses that Service's scope gRPC port.
+
+Public business routes are opt-in. Configure the backend/frontend `route.enabled`,
+`route.hostnames`, `route.gatewayName` and optional `route.gatewayNamespace`.
+The API route carries the protected-route label. A cross-namespace Gateway also
+renders a narrowly targeted ReferenceGrant; configure the middleware policy's
+namespace selector and ensure its controller watches the application namespace.
+Applications and HTTPS return URIs belong under
+`authguard-middleware.authguard.authn.applications`. Production defaults do not
+invent public domains. Web and `/auth/*` must use the same Gateway origin.
 
 AgentVault itself owns only payment-domain checks: Client/Scenario ownership,
 Policy, approval, balance, signing, settlement, and Ledger invariants.
@@ -58,8 +72,8 @@ The values file separates these ownership boundaries:
 - `agentvault.backend`, `agentvault.frontend`, and
   `agentvault.agentvault-config`: backend Kubernetes resources, frontend
   Kubernetes resources, and an optional native `agentvault.yaml` override.
-- `authguard`: the unmodified AuthGuard dependency values contract; the
-  dependency supplies the authentication/authorization middleware.
+- `authguard-middleware`: the unmodified AuthGuard dependency values contract,
+  plus the application's `integration` settings; middleware ownership is opt-in.
 - `postgres`, `redis`, `jaeger`: default-on dependencies sourced from unmodified
   official archives in `deploy/helm/agentvault/charts/`. PostgreSQL uses the
   `postgres` dependency alias. MarketPulse reuses the same archives with E2E overrides.
@@ -70,6 +84,39 @@ and `REDIS_PASSWORD` in the pre-created `agentvault-secrets` Secret, and use tho
 same passwords in the runtime URL keys. Default connection hosts are
 `<release>-postgres:5432`, `<release>-redis-master:6379` and `<release>-jaeger:4317`.
 AuthGuard keeps its own database/cache dependencies and Secret.
+
+Install the middleware explicitly, using operator-provided public settings and
+pre-created Secrets. `AGENTVAULT_VALUES_FILE` must contain no secret values:
+
+```bash
+helm upgrade --install agentvault-authguard deploy/helm/agentvault \
+  --namespace "$AGENTVAULT_NAMESPACE" \
+  --values "$AGENTVAULT_VALUES_FILE" \
+  --set authguard-middleware.enabled=true \
+  --set agentvault.backend.enabled=false \
+  --set agentvault.frontend.enabled=false \
+  --set postgres.enabled=false --set redis.enabled=false --set jaeger.enabled=false \
+  --atomic --wait
+
+helm upgrade --install agentvault deploy/helm/agentvault \
+  --namespace "$AGENTVAULT_NAMESPACE" \
+  --values "$AGENTVAULT_VALUES_FILE" \
+  --set authguard-middleware.enabled=false \
+  --set agentvault.backend.enabled=true --set agentvault.frontend.enabled=true \
+  --atomic --wait
+```
+
+Enable `authguard-middleware.envoy_gateway.enabled` only when this middleware
+release owns the controller. The dashboard lazy-loads the official ESM management
+remote at `/auth/assets/authguard-remoteEntry.js`; `/auth/management/api/*` belongs
+to AuthGuard, while `/api/v1/*` remains AgentVault's API. Management credentials
+are supplied by the operator and kept only in memory. Hosted Login owns OIDC
+Authorization Code + PKCE and the HttpOnly browser cookie. Workloads use the
+AuthGuard SDK's `AUTHGUARD__SDK__AUTHN__*` configuration and `private_key_jwt`.
+
+The local `authguard` scenario exercises real TLS Gateway login, JWT/PDP denial,
+the native SDK and the federated UI with `agentvault.test`. Its application,
+middleware releases and per-run SQL databases are isolated from payment cases.
 
 For existing middleware, set `postgres.enabled=false`, `redis.enabled=false`
 and/or `jaeger.enabled=false`. Supply external PostgreSQL/Redis URLs through the
@@ -172,7 +219,7 @@ To intentionally deploy without HTTP identity enforcement:
 
 ```bash
 helm upgrade --install agentvault deploy/helm/agentvault \
-  --set authguard.enabled=false \
+  --set authguard-middleware.integration.enabled=false \
   --set agentvault.backend.route.enabled=false \
   --set agentvault.frontend.route.enabled=false \
   --set agentvault.backend.service.type=LoadBalancer

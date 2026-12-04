@@ -1,6 +1,6 @@
-{{- $authguard := .Values.authguard -}}
+{{- $protected := eq (include "agentvault.authguardEnabled" .) "true" -}}
 {{- $backend := .Values.agentvault.backend -}}
-{{- if and $backend.route.enabled $authguard.enabled }}
+{{- if and $backend.enabled $backend.route.enabled $protected }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -10,7 +10,11 @@ metadata:
     authguard.io/protected: "true"
 spec:
   parentRefs:
-    - { name: {{ $backend.route.gatewayName }}, sectionName: {{ $backend.route.sectionName }} }
+    - name: {{ $backend.route.gatewayName }}
+      sectionName: {{ $backend.route.sectionName }}
+      {{- with $backend.route.gatewayNamespace }}
+      namespace: {{ . | quote }}
+      {{- end }}
   {{- with $backend.route.hostnames }}
   hostnames: {{ toYaml . | nindent 4 }}
   {{- end }}

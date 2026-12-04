@@ -28,8 +28,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "agentvault.authguardEnabled" -}}
-{{- $authguard := .Values.authguard -}}
-{{- if $authguard.enabled }}true{{ else }}false{{ end -}}
+{{- if index .Values "authguard-middleware" "integration" "enabled" }}true{{ else }}false{{ end -}}
 {{- end -}}
 
 

@@ -168,9 +168,15 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
   --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-The default AuthGuard dependency has its own Secret and bootstrap requirements.
-Configure it alongside AgentVault, including the matching context HMAC key, as
-described in the [Helm chart guide](deploy/helm/agentvault/README.md#bootstrap-runtime-secrets).
+AuthGuard 2.3.5 has its own Secret and bootstrap requirements. Install it through
+an explicit middleware release with `authguard-middleware.enabled=true`; normal
+AgentVault releases keep that flag `false`. Configure the real Gateway hosts,
+Applications and matching context HMAC key in the deployment's values and Secret
+sources. See the [Helm chart guide](deploy/helm/agentvault/README.md).
+
+The dashboard embeds AuthGuard Access Management with shared language/theme
+preferences, workspace return and in-memory management credentials. Hosted Login,
+OIDC and management APIs share the business Gateway origin.
 
 Set `AGENTVAULT_VERSION` to a published version from the Releases page, then install:
 
@@ -178,6 +184,7 @@ Set `AGENTVAULT_VERSION` to a published version from the Releases page, then ins
 helm upgrade --install agentvault oci://ghcr.io/wl4g-blockchain/agentvault-charts \
   --version "${AGENTVAULT_VERSION:?Set AGENTVAULT_VERSION to a published release version}" \
   --namespace "$AGENTVAULT_NAMESPACE" \
+  --values "${AGENTVAULT_VALUES_FILE:?Set AGENTVAULT_VALUES_FILE to public deployment settings}" \
   --set agentvault.backend.secrets.kubernetes.existingSecret=agentvault-secrets
 ```
 
