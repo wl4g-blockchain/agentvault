@@ -1250,6 +1250,13 @@ class E2EKubernetesDeployer:
         return self._image_loader.image_references()
 
     def _ensure_cluster_image(self, reference: str) -> None:
+        # Containerd registers Docker Hub imports by their fully qualified name.
+        if "/" not in reference:
+            reference = f"docker.io/library/{reference}"
+        else:
+            registry = reference.split("/", 1)[0]
+            if "." not in registry and ":" not in registry and registry != "localhost":
+                reference = f"docker.io/{reference}"
         platform = E2EImagesDefinitions.reference_platform(reference, self.environment)
         inspect = self._image_loader.inspect_image(
             self.docker,

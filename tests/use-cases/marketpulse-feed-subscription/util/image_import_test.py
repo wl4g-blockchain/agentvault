@@ -108,6 +108,15 @@ class ImageImportTest(unittest.TestCase):
         reference = "localhost/agentvault-e2e:local"
         self.assertIn(reference, self.run_import(reference, [reference]))
 
+    def test_docker_hub_short_names_use_the_containerd_canonical_name(self):
+        for reference, canonical in (
+            ("envoyproxy/gateway:v1.9.0", "docker.io/envoyproxy/gateway:v1.9.0"),
+            ("redis:8.2.1", "docker.io/library/redis:8.2.1"),
+        ):
+            with self.subTest(reference=reference):
+                store = self.run_import(reference, [canonical])
+                self.assertEqual(store[canonical], hashlib.sha256(self.CONFIG).hexdigest())
+
     def test_import_still_rejects_an_image_with_the_wrong_config_digest(self):
         reference = "docker.io/pgvector/pgvector@" + self.MANIFEST_DIGEST
         for error in (None, "unknown flag: --platform"):
