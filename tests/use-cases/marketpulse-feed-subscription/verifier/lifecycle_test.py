@@ -202,6 +202,37 @@ class LifecycleTest(unittest.TestCase):
                 self.assertEqual(runtime.full("rust", "go"), {"proof": "passed"})
                 self.assertEqual(events, ["deploy", "init", "verify"])
 
+    def test_initialization_retains_diagnostics_before_cleanup(self):
+        from verifier.purchase.s20_purchase import E2ES20PurchaseVerifier as Purchase
+
+        for implementation, failing_operation in (
+            (Purchase.DockerRuntime, "_wait_http"),
+            (Purchase.KubernetesRuntime, "_install_payee"),
+        ):
+            with self.subTest(backend=implementation.backend):
+                runtime = object.__new__(implementation)
+                for operation in (
+                    "_dependency_initialize",
+                    "_dependency_health",
+                    "_full",
+                    "_url",
+                    "_wait_http",
+                    "_initialize_base",
+                    "_install_agentvault",
+                    "_install_payee",
+                    "_install_admin_ui",
+                    "_diagnostics",
+                    "cleanup",
+                ):
+                    setattr(runtime, operation, Mock())
+                failure = RuntimeError("payee failed to start")
+                getattr(runtime, failing_operation).side_effect = failure
+                with self.assertRaises(RuntimeError) as raised:
+                    runtime.initialize_full("rust", "python")
+                self.assertIs(raised.exception, failure)
+                runtime._diagnostics.assert_called_once_with("rust", "python")
+                runtime.cleanup.assert_not_called()
+
     def test_facilitator_readiness_waits_until_chain_initialization(self):
         from contextlib import nullcontext
 
