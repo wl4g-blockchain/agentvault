@@ -444,34 +444,6 @@ class E2EAuthguardDeployment:
         self.runtime._kubectl(
             "-n",
             self.NAMESPACE,
-            "patch",
-            "gateway",
-            "agentvault-authguard",
-            "--type=json",
-            "-p",
-            json.dumps(
-                [
-                    {
-                        "op": "replace",
-                        "path": "/spec/listeners/0/protocol",
-                        "value": "HTTPS",
-                    },
-                    {
-                        "op": "add",
-                        "path": "/spec/listeners/0/tls",
-                        "value": {
-                            "mode": "Terminate",
-                            "certificateRefs": [
-                                {"name": "agentvault-gateway-tls", "kind": "Secret"}
-                            ],
-                        },
-                    },
-                ]
-            ),
-        )
-        self.runtime._kubectl(
-            "-n",
-            self.NAMESPACE,
             "wait",
             "--for=create",
             "deployment/agentvault-authguard-proxy",

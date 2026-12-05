@@ -2,7 +2,7 @@
 
 ## 功能与运行
 
-Kubernetes 的 `authguard` 场景验证真实 AuthGuard 2.3.5、原生 OIDC、Envoy Gateway 与生产管理 UI。
+Kubernetes 的 `authguard` 场景验证真实 AuthGuard 2.3.7、原生 OIDC、Envoy Gateway 与生产管理 UI。
 业务应用和中间件使用独立 Helm release、按 run 创建的 SQL 数据库，避免影响支付场景。
 `util/authguard.py` 负责部署和初始化，`verifier/identity/s18_authguard_integration.py` 负责协议与浏览器断言。
 本地测试来源为 `https://agentvault.test:38443`，通过测试进程 DNS 映射和临时 CA 访问真实 Gateway，无需公网域名。

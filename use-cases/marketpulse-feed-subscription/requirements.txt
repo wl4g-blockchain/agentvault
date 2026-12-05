@@ -4,4 +4,4 @@ PyYAML>=6.0.2,<7
 playwright>=1.55,<2
 cryptography>=41
 uuid6==2025.0.1
-authguard-sdk @ git+https://github.com/wl4g/authguard.git@322bae21b0d9f3842e3c95ed1fe4d488cd3514e0#subdirectory=src/sdk/python
+authguard-sdk @ git+https://github.com/wl4g/authguard.git@8cbce778d9a09c584bc3ff842340758f000eaddf#subdirectory=src/sdk/python

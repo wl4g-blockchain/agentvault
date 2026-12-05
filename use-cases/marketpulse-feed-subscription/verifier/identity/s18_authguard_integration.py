@@ -74,7 +74,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             case.browser(stack)
         evidence = {
             "origin": case.origin,
-            "authguard_version": "2.3.5",
+            "authguard_version": "2.3.7",
             "middleware_revision": case.revision,
             "checks": case.checks,
             "screenshots": [
@@ -85,7 +85,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         path.write_text(json.dumps(evidence, indent=2))
         return "\n".join(
             [
-                "Real AuthGuard 2.3.5, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
+                "Real AuthGuard 2.3.7, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
                 *[f"- {item}" for item in case.checks],
                 f"Evidence: {path}",
             ]
@@ -146,35 +146,6 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         child = self.values["authguard-middleware"]["authguard"]
         child["authn"]["canonical_jwt"]["local_jwks"] = {"inline": json.dumps(keys)}
         self._install()
-        # A middleware upgrade restores its declared HTTP listener; reapply local TLS.
-        self.runtime._kubectl(
-            "-n",
-            self.NAMESPACE,
-            "patch",
-            "gateway",
-            "agentvault-authguard",
-            "--type=json",
-            "-p",
-            json.dumps(
-                [
-                    {
-                        "op": "replace",
-                        "path": "/spec/listeners/0/protocol",
-                        "value": "HTTPS",
-                    },
-                    {
-                        "op": "add",
-                        "path": "/spec/listeners/0/tls",
-                        "value": {
-                            "mode": "Terminate",
-                            "certificateRefs": [
-                                {"name": "agentvault-gateway-tls", "kind": "Secret"}
-                            ],
-                        },
-                    },
-                ]
-            ),
-        )
         self.resource = (
             "urn:iam:e2e:agentvault:global:agentvault-e2e:workspace/default/client/list"
         )
@@ -253,6 +224,16 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         )["version"]
 
     def protocol(self) -> None:
+        gateway = json.loads(
+            self.runtime._kubectl(
+                "-n", self.NAMESPACE, "get", "gateway", self.RELEASE, "-o", "json"
+            )
+        )
+        assert {
+            item["name"]: item["protocol"] for item in gateway["spec"]["listeners"]
+        } == {"http": "HTTP", "https": "HTTPS"}, (
+            "Middleware upgrades changed the native listeners"
+        )
         self._request("GET", "/api/v1/admin/clients", status=401)
         self._request(
             "GET",
@@ -272,7 +253,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
                 "AUTHGUARD__SDK__AUTHN__TLS_CA_FILE": str(self.ca),
             },
         ):
-            client = AuthguardAuthnClient.from_env()
+            client = AuthguardAuthnClient.for_workload_identity()
         token = client.get_access_token()
         assert (
             client.get_access_token() == token
