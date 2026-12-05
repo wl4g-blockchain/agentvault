@@ -143,7 +143,7 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
   --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-AuthGuard 2.3.5 有独立 Secret 与初始化要求，通过显式的中间件 release 设置
+AuthGuard 2.3.7 有独立 Secret 与初始化要求，通过显式的中间件 release 设置
 `authguard-middleware.enabled=true` 安装；普通 AgentVault release 保持该值为 `false`。
 在部署 values 和 Secret 源中配置实际 Gateway 域名、Application 及双方一致的 context HMAC 密钥。
 详见 [Helm 指南](deploy/helm/agentvault/README.md)。

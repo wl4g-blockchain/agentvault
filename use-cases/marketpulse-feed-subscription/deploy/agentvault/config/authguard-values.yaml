@@ -4,6 +4,7 @@ agentvault:
     route:
       enabled: true
       gatewayNamespace: e2e-agentvault-authguard-system
+      sectionName: https
       hostnames: [agentvault.test]
   frontend:
     enabled: true
@@ -11,6 +12,7 @@ agentvault:
     route:
       enabled: true
       gatewayNamespace: e2e-agentvault-authguard-system
+      sectionName: https
       hostnames: [agentvault.test]
 
 authguard-middleware:
@@ -23,8 +25,11 @@ authguard-middleware:
       replicas: 1
     ext_authz:
       gateway:
-        listenerPort: 38443
         envoyDeploymentName: agentvault-authguard-proxy
+        tls:
+          enabled: true
+          port: 38443
+          certificateSecretName: agentvault-gateway-tls
       authnRoute:
         hostnames: [agentvault.test]
       protectedRouteSelector:

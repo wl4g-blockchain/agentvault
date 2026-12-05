@@ -12,6 +12,52 @@ from util.constant import E2EOtherDefinitions as Project
 
 
 class AuthguardDeploymentTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("helm"), "Helm is required for Gateway rendering")
+    def test_local_gateway_uses_the_official_chart_https_listener(self):
+        rendered = subprocess.check_output(
+            [
+                "helm",
+                "template",
+                "agentvault-authguard",
+                str(Project.AGENTVAULT_CHART),
+                "--values",
+                str(E2EAuthguardDeployment.VALUES),
+                "--set",
+                "authguard-middleware.enabled=true",
+            ],
+            text=True,
+            timeout=30,
+        )
+        gateway = next(
+            item
+            for item in yaml.safe_load_all(rendered)
+            if item and item["kind"] == "Gateway"
+        )
+        listeners = {item["name"]: item for item in gateway["spec"]["listeners"]}
+        self.assertEqual(listeners["http"]["protocol"], "HTTP")
+        self.assertEqual(listeners["https"]["protocol"], "HTTPS")
+        self.assertEqual(listeners["https"]["port"], E2EAuthguardDeployment.PORT)
+        self.assertEqual(
+            listeners["https"]["tls"],
+            {
+                "mode": "Terminate",
+                "certificateRefs": [
+                    {"kind": "Secret", "name": "agentvault-gateway-tls"}
+                ],
+            },
+        )
+        business_routes = [
+            item
+            for item in yaml.safe_load_all(rendered)
+            if item
+            and item["kind"] == "HTTPRoute"
+            and item["metadata"].get("labels", {}).get("app.kubernetes.io/name")
+            == "agentvault"
+        ]
+        self.assertEqual(len(business_routes), 2)
+        for route in business_routes:
+            self.assertEqual(route["spec"]["parentRefs"][0]["sectionName"], "https")
+
     @unittest.skipUnless(
         shutil.which("helm"), "Helm is required for the serialization boundary check"
     )

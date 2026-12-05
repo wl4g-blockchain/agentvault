@@ -17,7 +17,7 @@ The purchase journey owns signing, settlement, balance observation and accountin
 
 Additional vertical scenarios cover authorization projection/Origin/expiry rejection and stable replay, approval decision boundaries, Price revisions and history, RSA Wallet import, signed identity isolation, delivery recovery and settled-payment restart. `budget-race`, `key-lifecycle` and `outbox-redelivery` exercise the real domain/SQL transaction contracts on SQLite and an isolated temporary PostgreSQL database. They complement the chain purchase and do not claim an additional live-chain or HTTP purchase for SQLite. The identity scenario uses a controlled issuer for the real Vault AuthGuard-context verifier; it does not claim to exercise AuthGuard IAM, the opaque-scope resolver or a deployed edge Gateway.
 
-The Kubernetes `authguard` scenario adds real AuthGuard 2.3.5 IAM, native OIDC and
+The Kubernetes `authguard` scenario adds real AuthGuard 2.3.7 IAM, native OIDC and
 the production management remote. It uses separate application/middleware Helm
 releases and per-run SQL databases. `util/authguard.py` owns deployment
 and bootstrap; `verifier/identity/s18_authguard_integration.py` owns protocol and
