@@ -169,11 +169,15 @@ deploy/helm/agentvault/bootstrap/setup-secret-k8s.sh \
   --namespace "$AGENTVAULT_NAMESPACE" --secret-file "$AGENTVAULT_SECRET_FILE"
 ```
 
-AuthGuard 2.3.7 has its own Secret and bootstrap requirements. Install it through
+AuthGuard 2.4.0 has its own Secret and bootstrap requirements. Install it through
 an explicit middleware release with `authguard-middleware.enabled=true`; normal
 AgentVault releases keep that flag `false`. Configure the real Gateway hosts,
 Applications and matching context HMAC key in the deployment's values and Secret
 sources. See the [Helm chart guide](deploy/helm/agentvault/README.md).
+
+The 2.4.0 integration uses shared certificate issuance, verified backend/gRPC
+TLS and separate AuthN/AuthZ env payloads. Prepare Certificates before workloads;
+normal private service listeners keep their existing opt-in transport choices.
 
 The dashboard embeds AuthGuard Access Management with shared language/theme
 preferences, workspace return and in-memory management credentials. Hosted Login,

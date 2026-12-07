@@ -1,5 +1,7 @@
 global:
   imagePullSecrets: []
+  pki:
+    issuerRef: {}
 
 agentvault:
   # Kubernetes resources for the Rust AgentVault backend.
@@ -30,6 +32,10 @@ agentvault:
     extraContainers: []
     extraInitContainers: []
     extraVolumes: []
+    certs:
+      enabled: false
+      secretName: ""
+      issuerRef: {}
 
     # Optional declarative resource import before the backend starts. Each
     # document uses {consoleVersion, kind, metadata, data}; this is not runtime
@@ -74,8 +80,9 @@ agentvault:
       AGENTVAULT__SERVER__ENABLED: "true"
       AGENTVAULT__SERVER__HOST: "0.0.0.0"
       AGENTVAULT__SERVER__PORT: "{{ .Values.agentvault.backend.service.apiPort }}"
+      AGENTVAULT__SERVER__TLS__ENABLED: '{{ .Values.agentvault.backend.certs.enabled }}'
       AGENTVAULT__SERVER__AUTHGUARD__ENABLED: '{{ include "agentvault.authguardEnabled" . }}'
-      AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__TARGET: 'http://{{ index .Values "authguard-middleware" "integration" "serviceName" }}:8081'
+      AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__TARGET: '{{ if .Values.agentvault.backend.certs.enabled }}https{{ else }}http{{ end }}://{{ index .Values "authguard-middleware" "integration" "serviceName" }}:8081'
       AGENTVAULT__MGMT__HOST: "0.0.0.0"
       AGENTVAULT__MGMT__PORT: "{{ .Values.agentvault.backend.service.managementPort }}"
       AGENTVAULT__LOGGING__MODE: "JSON"
@@ -108,6 +115,10 @@ agentvault:
     replicaCount: 2
     extraVolumes: []
     extraVolumeMounts: []
+    certs:
+      enabled: false
+      secretName: ""
+      issuerRef: {}
     image:
       repository: ghcr.io/wl4g-blockchain/agentvault-web
       tag: ""
@@ -226,8 +237,7 @@ authguard-middleware:
         name: agentvault-authn
         hostnames: []
   authguard:
-    authn:
-      applications: {}
+    applications: {}
     web:
       enabled: true
       route:
@@ -236,7 +246,7 @@ authguard-middleware:
     authz: { enabled: true }
   secrets:
     provider: kubernetes
-    kubernetes: { existingSecret: authguard-secrets }
+    kubernetes: { authnSecretName: authguard-secrets, authzSecretName: authguard-authz-secrets }
   postgresql:
     auth: { existingSecret: authguard-secrets }
   redis_cluster:

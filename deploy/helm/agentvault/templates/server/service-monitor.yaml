@@ -18,6 +18,15 @@ spec:
       app.kubernetes.io/component: management
   endpoints:
     - port: management
+      {{- if .Values.agentvault.backend.certs.enabled }}
+      scheme: https
+      tlsConfig:
+        ca:
+          secret:
+            name: {{ include "agentvault.certs.secretName" (dict "root" . "component" "backend") }}
+            key: ca.crt
+        serverName: {{ printf "%s-management.%s.svc" (include "agentvault.fullname" .) .Release.Namespace | quote }}
+      {{- end }}
       path: /metrics
       interval: {{ $serviceMonitor.interval }}
 {{- end }}

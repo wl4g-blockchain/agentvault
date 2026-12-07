@@ -74,13 +74,13 @@ impl ApmComponent {
             runtime.add(ManagementServer::new(
                 config.mgmt.clone(),
                 Self::management_router(&config.mgmt, metrics, probes),
+                config.server.tls.clone(),
             ));
         }
         Ok(telemetry)
     }
 }
 
-use anyhow::Context as _;
 use async_trait::async_trait;
 use axum::{http::header, http::HeaderValue, http::StatusCode, response::IntoResponse, response::Response, Json};
 
@@ -103,23 +103,17 @@ pub(crate) struct ManagementState {
 pub struct ManagementServer {
     config: ManagementConfig,
     router: Router,
+    tls: crate::config::ServerTlsConfig,
 }
 
 impl ManagementServer {
     #[must_use]
-    pub fn new(config: ManagementConfig, router: Router) -> Self {
-        Self { config, router }
+    pub fn new(config: ManagementConfig, router: Router, tls: crate::config::ServerTlsConfig) -> Self {
+        Self { config, router, tls }
     }
-    async fn serve(self, mut shutdown: Shutdown) -> anyhow::Result<()> {
+    async fn serve(self, shutdown: Shutdown) -> anyhow::Result<()> {
         let address = std::net::SocketAddr::new(self.config.host, self.config.port);
-        let listener = tokio::net::TcpListener::bind(address)
-            .await
-            .with_context(|| format!("bind management listener {address}"))?;
-        tracing::info!(server.address = %address, "AgentVault management endpoints listening");
-        axum::serve(listener, self.router)
-            .with_graceful_shutdown(async move { shutdown.cancelled().await })
-            .await
-            .context("serve AgentVault management endpoints")
+        crate::context::http::HttpListener::serve(address, self.router, &self.tls, shutdown).await
     }
 }
 

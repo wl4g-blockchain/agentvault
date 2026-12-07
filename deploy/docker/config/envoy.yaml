@@ -6,8 +6,21 @@ static_resources:
     - name: edge
       address:
         socket_address: { address: 0.0.0.0, port_value: 8080 }
+      listener_filters:
+        - name: envoy.filters.listener.tls_inspector
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector
       filter_chains:
-        - filters:
+        - filter_chain_match: { transport_protocol: tls }
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: { filename: /etc/envoy/tls.crt }
+                    private_key: { filename: /etc/envoy/tls.key }
+          filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
@@ -30,6 +43,12 @@ static_resources:
                             envoy.filters.http.ext_authz:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
+                        - match: { path: /auth/register }
+                          route: { cluster: authguard_web }
+                          typed_per_filter_config: *public_filters
+                        - match: { path: /auth/activate }
+                          route: { cluster: authguard_web }
+                          typed_per_filter_config: *public_filters
                         - match: { path: /auth/account/security }
                           route: { cluster: authguard_web }
                           typed_per_filter_config: *public_filters
@@ -61,7 +80,7 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
                       providers:
                         authguard:
-                          issuer: authguard-authn
+                          issuer: https://localhost:8080
                           audiences: [authguard]
                           from_headers:
                             - name: authorization
@@ -70,7 +89,7 @@ static_resources:
                           forward: true
                           remote_jwks:
                             http_uri:
-                              uri: http://authguard-authn:8082/.well-known/jwks.json
+                              uri: https://authguard-authn:8082/.well-known/jwks.json
                               cluster: authguard_authn
                               timeout: 2s
                             cache_duration: 300s
@@ -88,34 +107,65 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+        - filter_chain_match: { transport_protocol: raw_buffer }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: agentvault_https_redirect
+                route_config:
+                  name: https_redirect
+                  virtual_hosts:
+                    - name: redirect
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: / }
+                          redirect: { https_redirect: true, port_redirect: 8080, response_code: PERMANENT_REDIRECT }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
   clusters:
     - name: agentvault_api
       type: STRICT_DNS
       connect_timeout: 2s
+      transport_socket: &verified_backend_tls
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          auto_host_sni: true
+          auto_sni_san_validation: true
+          common_tls_context:
+            validation_context:
+              trusted_ca: { filename: /etc/envoy/ca.crt }
       load_assignment:
         cluster_name: agentvault_api
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault, port_value: 8080 } } } }] }]
     - type: STRICT_DNS
       connect_timeout: 2s
       name: agentvault_web
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: agentvault_web
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault-web, port_value: 8080 } } } }] }]
     - type: STRICT_DNS
       connect_timeout: 2s
       name: agentvault_management
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: agentvault_management
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: agentvault, port_value: 9091 } } } }] }]
     - type: STRICT_DNS
       connect_timeout: 2s
       name: authguard_authn
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: authguard_authn
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authn, port_value: 8082 } } } }] }]
     - type: STRICT_DNS
       connect_timeout: 2s
       name: authguard_web
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: authguard_web
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-web, port_value: 8080 } } } }] }]
@@ -126,12 +176,14 @@ static_resources:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
           explicit_http_config: { http2_protocol_options: {} }
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: authguard_authz
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authz, port_value: 8080 } } } }] }]
     - type: STRICT_DNS
       connect_timeout: 2s
       name: authguard_management
+      transport_socket: *verified_backend_tls
       load_assignment:
         cluster_name: authguard_management
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authguard-authz, port_value: 9090 } } } }] }]

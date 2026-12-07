@@ -87,6 +87,12 @@ class LayoutImagesTest(unittest.TestCase):
             "agentvault.backend.route.gatewayNamespace=identity-system",
             "agentvault.frontend.route.enabled=true",
             "agentvault.frontend.route.gatewayNamespace=identity-system",
+            "agentvault.backend.certs.enabled=true",
+            "agentvault.frontend.certs.enabled=true",
+            "agentvault.backend.route.sectionName=https",
+            "agentvault.frontend.route.sectionName=https",
+            "global.pki.issuerRef.name=review-ca",
+            "global.pki.issuerRef.kind=ClusterIssuer",
         )
         api = next(
             item
@@ -195,6 +201,22 @@ class LayoutImagesTest(unittest.TestCase):
             },
             "HELPER_INTERNAL_ENV_FILE": str(root / ".env.example"),
         }
+        tls = tempfile.TemporaryDirectory()
+        self.addCleanup(tls.cleanup)
+        subprocess.run(
+            ["bash", str(root / "bootstrap/setup-tls.sh"), tls.name],
+            check=True,
+            capture_output=True,
+        )
+        env.update(
+            HELPER_INTERNAL_TLS_DIR=tls.name,
+            HELPER_INTERNAL_AUTHN_ENV_FILE=str(
+                root / "bootstrap/authguard-authn.env.example"
+            ),
+            HELPER_INTERNAL_AUTHZ_ENV_FILE=str(
+                root / "bootstrap/authguard-authz.env.example"
+            ),
+        )
         for topology in ("docker-compose.yaml", "docker-compose.open.yaml"):
             rendered = subprocess.check_output(
                 [

@@ -9,14 +9,39 @@ maps the resulting principal into the payment-domain Client/Scenario hierarchy.
 ```bash
 cp deploy/docker/.env.example deploy/docker/.env
 ${EDITOR:-vi} deploy/docker/.env
+bash deploy/docker/bootstrap/setup-tls.sh deploy/docker/certs
+cp deploy/docker/bootstrap/authguard-authn.env.example deploy/docker/bootstrap/authguard-authn.env
+cp deploy/docker/bootstrap/authguard-authz.env.example deploy/docker/bootstrap/authguard-authz.env
+${EDITOR:-vi} deploy/docker/bootstrap/authguard-authn.env
+${EDITOR:-vi} deploy/docker/bootstrap/authguard-authz.env
 docker compose -p agentvault --env-file deploy/docker/.env \
   -f deploy/docker/docker-compose.yaml up -d
 ```
 
-The public listener is `http://localhost:8080`: `/auth/*` belongs to
+The public listener is `https://localhost:8080`: `/auth/*` belongs to
 AuthGuard, `/api/v1/*` is forwarded to AgentVault, and `/` serves the Dashboard.
 Management port `9091` is loopback-only. Every business SDK uses the same
 standard HTTP API through this edge.
+
+AuthGuard 2.4.0 uses verified TLS on every application hop, including the scope
+gRPC service. Plain HTTP on the same public port only issues a 308 redirect.
+Trust `deploy/docker/certs/ca.crt` in the development browser or use it as the
+SDK CA bundle. The local bootstrap retains existing CA/leaf files, creates
+independent server identities, and never mounts the signing CA private key.
+Keep its directory private; replace the local CA with the platform authority
+for a real deployment and roll services after renewal.
+
+AuthN and AuthZ receive separate credential payloads. Put the canonical signing
+and existing MFA keys only in `authguard-authn.env`; the AuthZ file owns the API
+key and context HMAC. Match that HMAC to the AgentVault value in `.env`.
+Existing password/TOTP/Passkey flags, middleware profiles, hostnames and port
+choices remain intact; only the transport scheme and native configuration paths
+change. Wallet, re-signing and absent external providers remain disabled.
+New public enrollment is opt-in because it requires Turnstile and SMTP TLS;
+local administrator invitations use native password/TOTP activation.
+The canonical issuer follows the same local HTTPS origin. Register the native
+OIDC UI/workload clients explicitly before relying on business sessions; this
+upgrade does not enable previously omitted protocol/provider integrations.
 
 PostgreSQL, Redis and Jaeger start by default through
 `COMPOSE_PROFILES=postgres,redis,jaeger` in `.env.example`. Remove a profile to

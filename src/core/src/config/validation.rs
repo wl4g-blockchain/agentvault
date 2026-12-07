@@ -31,6 +31,10 @@ impl AppConfig {
                 "at least one HTTP or management listener must be enabled".to_owned(),
             ));
         }
+        if self.server.tls.enabled {
+            ConfigValidation::validate_secret_ref("server.tls.certificate", &self.server.tls.certificate)?;
+            ConfigValidation::validate_secret_ref("server.tls.private_key", &self.server.tls.private_key)?;
+        }
         if self.server.enabled {
             ConfigValidation::validate_path("server.context_path", &self.server.context_path)?;
             if self.server.port == 0 {
@@ -48,6 +52,12 @@ impl AppConfig {
                 &self.server.authguard.direct_context_hmac_key,
             )?;
             let resolver = &self.server.authguard.scope_resolver;
+            if resolver.enabled && resolver.target.starts_with("https://") {
+                ConfigValidation::validate_secret_ref(
+                    "server.authguard.scope_resolver.ca_certificate",
+                    &resolver.ca_certificate,
+                )?;
+            }
             if resolver.enabled
                 && (resolver.target.trim().is_empty()
                     || !(resolver.target.starts_with("http://") || resolver.target.starts_with("https://"))

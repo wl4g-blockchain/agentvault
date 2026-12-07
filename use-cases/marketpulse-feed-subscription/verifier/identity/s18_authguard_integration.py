@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import base64
+import http.client
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import socket
+import ssl
+import urllib.error
+import urllib.request
 import tempfile
 import time
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+import pyotp
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from playwright.sync_api import expect, sync_playwright
@@ -74,7 +80,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             case.browser(stack)
         evidence = {
             "origin": case.origin,
-            "authguard_version": "2.3.7",
+            "authguard_version": "2.4.0",
             "middleware_revision": case.revision,
             "checks": case.checks,
             "screenshots": [
@@ -85,7 +91,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         path.write_text(json.dumps(evidence, indent=2))
         return "\n".join(
             [
-                "Real AuthGuard 2.3.7, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
+                "Real AuthGuard 2.4.0, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
                 *[f"- {item}" for item in case.checks],
                 f"Evidence: {path}",
             ]
@@ -95,16 +101,36 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         metadata = self._request("GET", "/.well-known/authn.json")
         assert metadata["version"] == "2" and metadata["bizApp"]["id"] == "agentvault"
         keys = self._request("GET", "/auth/oidc/jwks")
-        registered = self._request(
+        invitation = self._request(
             "POST",
-            "/auth/password/register",
+            "/auth/management/api/v1/principal-invitations",
             {
-                "login": "agentvault-reviewer",
+                "email": "agentvault-reviewer@example.test",
+                "display_name": "AgentVault local reviewer",
+            },
+            headers={"Authorization": "Bearer " + self.admin_token},
+            status=201,
+        )
+        code = parse_qs(urlsplit(invitation["invitation_url"]).fragment)["code"][0]
+        challenge = self._request(
+            "POST",
+            "/auth/password/activation/challenge",
+            {
+                "code": code,
                 "password": self.password,
                 "displayName": "AgentVault local reviewer",
             },
         )
-        self.user = registered["principal"]["principalId"]
+        self.totp = pyotp.parse_uri(challenge["uri"])
+        activation = self._request(
+            "POST",
+            "/auth/password/activation/verify",
+            {
+                "challengeId": challenge["challengeId"],
+                "totp": self.totp.at(time.time() - 30),
+            },
+        )
+        self.user = activation["principal"]["principalId"]
         self.worker = self._workload_principal()
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.worker_key = self.private / "workload.pem"
@@ -118,13 +144,13 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             .decode()
             .rstrip("=")
         )
-        self.config["authn"]["oidc"]["clients"]["agentvault-worker"] = {
-            "grantTypes": ["client_credentials"],
-            "tokenEndpointAuthMethod": "private_key_jwt",
-            "principalId": self.worker,
+        self.config["authn"]["standalone"]["oidc"]["clients"]["agentvault-worker"] = {
+            "grant_types": ["client_credentials"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "principal_id": self.worker,
             "audience": "authguard",
             "scopes": ["api"],
-            "tokenTtl": "60s",
+            "token_ttl": "60s",
             "jwks": {
                 "keys": [
                     {
@@ -144,7 +170,9 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             },
         }
         child = self.values["authguard-middleware"]["authguard"]
-        child["authn"]["canonical_jwt"]["local_jwks"] = {"inline": json.dumps(keys)}
+        child.setdefault("authn", {}).setdefault("canonical_jwt", {})["local_jwks"] = {
+            "inline": json.dumps(keys)
+        }
         self._install()
         self.resource = (
             "urn:iam:e2e:agentvault:global:agentvault-e2e:workspace/default/client/list"
@@ -231,8 +259,42 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         )
         assert {
             item["name"]: item["protocol"] for item in gateway["spec"]["listeners"]
-        } == {"http": "HTTP", "https": "HTTPS"}, (
-            "Middleware upgrades changed the native listeners"
+        } == {
+            "http": "HTTP",
+            "https": "HTTPS",
+        }, "Middleware upgrades changed the native listeners"
+        for url, trust in (
+            (self.origin, ssl.create_default_context()),
+            (
+                f"https://127.0.0.1:{self.PORT}",
+                ssl.create_default_context(cafile=str(self.ca)),
+            ),
+        ):
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=trust),
+            )
+            try:
+                opener.open(url + "/.well-known/authn.json", timeout=5)
+            except urllib.error.URLError as error:
+                assert isinstance(
+                    error.reason, ssl.SSLCertVerificationError
+                ), error.reason
+            else:
+                raise AssertionError("Gateway accepted an untrusted CA or wrong SAN")
+        redirect = http.client.HTTPConnection("127.0.0.1", 38082, timeout=5)
+        try:
+            path = "/api/v1/admin/clients?transport=verify"
+            redirect.request("POST", path, headers={"Host": self.HOST})
+            response = redirect.getresponse()
+            assert (
+                response.status == 308
+                and response.getheader("Location") == self.origin + path
+            )
+        finally:
+            redirect.close()
+        self.checks.append(
+            "Real issuance, wrong CA/SAN rejection and method-preserving HTTPS redirect passed"
         )
         self._request("GET", "/api/v1/admin/clients", status=401)
         self._request(
@@ -253,7 +315,9 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
                 "AUTHGUARD__SDK__AUTHN__TLS_CA_FILE": str(self.ca),
             },
         ):
-            client = AuthguardAuthnClient.for_workload_identity()
+            entry = AuthguardAuthnClient.from_env()
+            client = entry.for_workload_identity()
+            assert entry.for_workload_identity() is client
         token = client.get_access_token()
         assert (
             client.get_access_token() == token
@@ -297,8 +361,9 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         page.wait_for_function(
             "new URLSearchParams(location.search).get('return_to')?.startsWith('/auth/oidc/authorize?interaction_id=')"
         )
-        page.get_by_test_id("login-id").fill("agentvault-reviewer")
+        page.get_by_test_id("login-id").fill("agentvault-reviewer@example.test")
         page.get_by_test_id("login-password").fill(self.password)
+        page.get_by_test_id("login-totp").fill(self.totp.now())
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(self.origin + "/clients", timeout=60000)
         expect(page.get_by_test_id("client-list")).to_be_visible()

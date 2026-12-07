@@ -10,5 +10,8 @@ RUN npm run build
 
 FROM ${WEB_IMAGE}
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0755 deploy/entrypoint.sh /usr/local/bin/agentvault-web-entrypoint
 COPY --from=builder /workspace/dist /usr/share/nginx/html
 EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/agentvault-web-entrypoint"]
+CMD ["nginx", "-g", "daemon off;"]

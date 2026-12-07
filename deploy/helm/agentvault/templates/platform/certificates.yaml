@@ -1,0 +1,33 @@
+{{- $root := . -}}
+{{- range $component := list "backend" "frontend" }}
+{{- $settings := index $root.Values.agentvault $component -}}
+{{- if and $settings.enabled $settings.certs.enabled }}
+{{- $service := include "agentvault.fullname" $root -}}
+{{- if eq $component "frontend" -}}{{- $service = printf "%s-web" $service -}}{{- end -}}
+{{- $issuer := coalesce $settings.certs.issuerRef $root.Values.global.pki.issuerRef -}}
+{{- if not $issuer -}}{{- fail "business certs require the shared global.pki.issuerRef or component certs.issuerRef" -}}{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "agentvault.certs.secretName" (dict "root" $root "component" $component) }}
+  labels:
+    {{- include "agentvault.labels" $root | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ $root.Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ $root.Release.Namespace | quote }}
+spec:
+  secretName: {{ include "agentvault.certs.secretName" (dict "root" $root "component" $component) }}
+  privateKey: { algorithm: RSA, size: 2048, encoding: PKCS8, rotationPolicy: Always }
+  usages: [digital signature, key encipherment, server auth]
+  dnsNames:
+    - {{ printf "%s.%s.svc" $service $root.Release.Namespace | quote }}
+    - {{ printf "%s.%s.svc.cluster.local" $service $root.Release.Namespace | quote }}
+    {{- if eq $component "backend" }}
+    - {{ printf "%s-management.%s.svc" $service $root.Release.Namespace | quote }}
+    - {{ printf "%s-management.%s.svc.cluster.local" $service $root.Release.Namespace | quote }}
+    {{- end }}
+  issuerRef:
+    {{- toYaml $issuer | nindent 4 }}
+{{- end }}
+{{- end }}

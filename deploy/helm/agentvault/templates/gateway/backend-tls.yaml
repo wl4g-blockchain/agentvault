@@ -1,0 +1,27 @@
+{{- $root := . -}}
+{{- range $component := list "backend" "frontend" }}
+{{- $settings := index $root.Values.agentvault $component -}}
+{{- if and $settings.enabled $settings.certs.enabled }}
+{{- $service := include "agentvault.fullname" $root -}}
+{{- if eq $component "frontend" -}}{{- $service = printf "%s-web" $service -}}{{- end -}}
+{{- $services := list $service -}}
+{{- if eq $component "backend" -}}{{- $services = append $services (printf "%s-management" $service) -}}{{- end -}}
+{{- range $target := $services }}
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $target }}
+  labels:
+    {{- include "agentvault.labels" $root | nindent 4 }}
+spec:
+  targetRefs: [{ group: "", kind: Service, name: {{ $target }} }]
+  validation:
+    hostname: {{ printf "%s.%s.svc" $target $root.Release.Namespace | quote }}
+    caCertificateRefs:
+      - group: ""
+        kind: Secret
+        name: {{ include "agentvault.certs.secretName" (dict "root" $root "component" $component) }}
+{{- end }}
+{{- end }}
+{{- end }}

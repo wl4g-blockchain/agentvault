@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
 import http.cookiejar
 import json
 from pathlib import Path
@@ -14,14 +13,13 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import yaml
 from uuid6 import uuid7
 
 from util.constant import E2EOtherDefinitions as Project
+from util.certificates import E2ECertificates
 
 
 class E2EAuthguardDeployment:
@@ -100,94 +98,6 @@ class E2EAuthguardDeployment:
             serialization.NoEncryption(),
         )
 
-    def _certificates(self) -> tuple[bytes, bytes]:
-        authority = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        issuer = x509.Name(
-            [x509.NameAttribute(NameOID.COMMON_NAME, "AgentVault local E2E CA")]
-        )
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, self.HOST)])
-        now = datetime.now(timezone.utc)
-        ca = (
-            x509.CertificateBuilder()
-            .subject_name(issuer)
-            .issuer_name(issuer)
-            .public_key(authority.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(minutes=1))
-            .not_valid_after(now + timedelta(days=2))
-            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-            .add_extension(
-                x509.KeyUsage(
-                    digital_signature=False,
-                    content_commitment=False,
-                    key_encipherment=False,
-                    data_encipherment=False,
-                    key_agreement=False,
-                    key_cert_sign=True,
-                    crl_sign=True,
-                    encipher_only=None,
-                    decipher_only=None,
-                ),
-                critical=True,
-            )
-            .add_extension(
-                x509.SubjectKeyIdentifier.from_public_key(authority.public_key()),
-                critical=False,
-            )
-            .sign(authority, hashes.SHA256())
-        )
-        certificate = (
-            x509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(issuer)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(minutes=1))
-            .not_valid_after(now + timedelta(days=2))
-            .add_extension(
-                x509.BasicConstraints(ca=False, path_length=None), critical=True
-            )
-            .add_extension(
-                x509.SubjectAlternativeName([x509.DNSName(self.HOST)]), critical=False
-            )
-            .add_extension(
-                x509.KeyUsage(
-                    digital_signature=True,
-                    content_commitment=False,
-                    key_encipherment=True,
-                    data_encipherment=False,
-                    key_agreement=False,
-                    key_cert_sign=False,
-                    crl_sign=False,
-                    encipher_only=None,
-                    decipher_only=None,
-                ),
-                critical=True,
-            )
-            .add_extension(
-                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
-            )
-            .add_extension(
-                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
-                critical=False,
-            )
-            .add_extension(
-                x509.AuthorityKeyIdentifier.from_issuer_public_key(
-                    authority.public_key()
-                ),
-                critical=False,
-            )
-            .sign(authority, hashes.SHA256())
-        )
-        ca_pem = ca.public_bytes(serialization.Encoding.PEM)
-        self.ca = self.private / "gateway-ca.pem"
-        self.ca.write_bytes(ca_pem)
-        return (
-            self._key_bytes(key),
-            certificate.public_bytes(serialization.Encoding.PEM) + ca_pem,
-        )
-
     def _database(self) -> None:
         sql = (
             "SELECT 'CREATE ROLE authguard LOGIN' WHERE NOT EXISTS "
@@ -223,6 +133,7 @@ class E2EAuthguardDeployment:
 
     def _install(self) -> None:
         path = self._values_file()
+        self.pki.prepare(self.RELEASE, self.chart, self.NAMESPACE, (self.VALUES, path))
         self.runtime._helm(
             "upgrade",
             "--install",
@@ -270,35 +181,51 @@ class E2EAuthguardDeployment:
 
     def middleware(self) -> None:
         self._database()
-        key, certificate = self._certificates()
-        self._apply(
-            "Secret",
-            "agentvault-gateway-tls",
-            type="kubernetes.io/tls",
-            data={
-                "tls.key": base64.b64encode(key).decode(),
-                "tls.crt": base64.b64encode(certificate).decode(),
-            },
-        )
+        self.pki = E2ECertificates(self.runtime, self.NAMESPACE)
+        self.ca = self.pki.install(self.private)
         signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        self._apply(
-            "Secret",
-            "authguard-secrets",
-            stringData={
-                "AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64": base64.b64encode(
-                    self._key_bytes(signer)
-                ).decode(),
-                "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY": self.mac_key,
-                "AUTHGUARD__AUTHZ__API__TOKEN": self.admin_token,
-                "AUTHGUARD__STORAGE__POSTGRES__PASSWORD": self.database_password,
-                "AUTHGUARD__CACHE__REDIS__PASSWORD": secrets.token_urlsafe(24),
-            },
-        )
+        redis_password = secrets.token_urlsafe(24)
+        common = {
+            "AG_E2E_STORAGE_PASSWORD": self.database_password,
+            "AG_E2E_REDIS_PASSWORD": redis_password,
+        }
+        authn = {
+            **common,
+            "AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64": base64.b64encode(
+                self._key_bytes(signer)
+            ).decode(),
+            "AG_AUTHN_PASSWORD_TOTP_KEY_BASE64": base64.b64encode(
+                secrets.token_bytes(32)
+            ).decode(),
+        }
+        authz = {
+            **common,
+            "AG_AUTHZ_API_KEY": self.admin_token,
+            "AG_AUTHZ_SCOPE_HMAC_KEY": self.mac_key,
+        }
+        for name, payload in (
+            ("authguard-secrets", authn),
+            ("authguard-authz-secrets", authz),
+        ):
+            self._apply(
+                "Secret",
+                name,
+                stringData={
+                    "env": "".join(
+                        f"{key}={value}\n" for key, value in payload.items()
+                    ),
+                    **(
+                        {"redis-password": redis_password}
+                        if name == "authguard-secrets"
+                        else {}
+                    ),
+                },
+            )
         self._apply(
             "Secret",
             "authguard-e2e-operator",
             stringData={
-                "login": "agentvault-reviewer",
+                "login": "agentvault-reviewer@example.test",
                 "password": self.password,
             },
         )
@@ -331,30 +258,38 @@ class E2EAuthguardDeployment:
         config["storage"]["postgres"].update(
             url=f"postgresql://postgres.e2e-agentvault-infra-system.svc.cluster.local:5432/{self.database}?sslmode=disable",
             username="authguard",
-            password="",
+            password="${AG_E2E_STORAGE_PASSWORD}",
             max_connections=4,
         )
-        config["authn"]["token"]["issuer"] = self.origin
-        config["authn"]["standalone"]["enabled"] = True
-        config["authn"]["accountLinking"]["strategy"] = "first-login"
-        config["authn"]["oidc"].update(
+        config["cache"]["redis"]["password"] = "${AG_E2E_REDIS_PASSWORD}"
+        config["cache"]["redis"]["key_prefix"] = self.database
+        config["authn"]["canonical"]["token"]["issuer"] = self.origin
+        config["authn"]["canonical"]["account_linking"]["strategy"] = "first-login"
+        config["authn"]["canonical"]["account_linking"]["authoritative_providers"] = [
+            "standalone"
+        ]
+        password = config["authn"]["standalone"]["password"]
+        password["enabled"] = True
+        password["totp"]["enabled"] = True
+        password["registration"]["public"]["enabled"] = False
+        password["totp"][
+            "credential_encryption_key_base64"
+        ] = "${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}"
+        config["authn"]["standalone"]["oidc"].update(
             enabled=True,
             clients={
                 "agentvault": {
-                    "grantTypes": ["authorization_code"],
-                    "tokenEndpointAuthMethod": "none",
-                    "redirectUris": [self.origin + "/auth/oidc/callback"],
+                    "grant_types": ["authorization_code"],
+                    "token_endpoint_auth_method": "none",
+                    "redirect_uris": [self.origin + "/auth/oidc/callback"],
                     "scopes": ["openid", "profile", "api"],
-                    "browserSession": True,
+                    "browser_session": True,
                 }
             },
         )
-        config["cache"]["redis"]["key_prefix"] = self.database
         self.config = config
         child = self.values["authguard-middleware"]
-        child["authguard"] = {
-            "authn": {"canonical_jwt": {"issuer": self.origin}},
-        }
+        child["authguard"] = {}
         self._images(child)
         self._install()
         self.checks.append(
@@ -481,6 +416,7 @@ class E2EAuthguardDeployment:
                 "port-forward",
                 "service/" + name,
                 f"{self.PORT}:{self.PORT}",
+                "38082:80",
                 "--address=127.0.0.1",
             ),
             env=self.runtime.environment,
@@ -658,6 +594,12 @@ class E2EAuthguardDeployment:
         }
         self.runtime._ensure_cluster_image(
             self.runtime.environment["E2E_AGENTVAULT_WEB_IMAGE"]
+        )
+        self.pki.prepare(
+            self.APPLICATION,
+            self.chart,
+            self.app_namespace,
+            (self.base_values, self.VALUES, overlay),
         )
         self.runtime._helm_install(
             self.APPLICATION,
