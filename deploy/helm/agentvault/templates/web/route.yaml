@@ -1,6 +1,9 @@
 {{- $protected := eq (include "agentvault.authguardEnabled" .) "true" -}}
 {{- $frontend := .Values.agentvault.frontend -}}
 {{- if and $frontend.route.enabled $protected $frontend.enabled }}
+{{- if not (and $frontend.certs.enabled (eq $frontend.route.sectionName "https")) }}
+{{- fail "business Web routes require certs.enabled and route.sectionName=https" }}
+{{- end }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

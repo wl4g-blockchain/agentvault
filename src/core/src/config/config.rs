@@ -49,6 +49,7 @@ pub struct ServerConfig {
     pub host: IpAddr,
     pub port: u16,
     pub context_path: String,
+    pub tls: ServerTlsConfig,
     pub authguard: AuthGuardIntegrationConfig,
     #[serde(with = "humantime_serde")]
     pub shutdown_timeout: Duration,
@@ -76,8 +77,18 @@ pub struct AuthGuardIntegrationConfig {
 pub struct AuthGuardScopeResolverConfig {
     pub enabled: bool,
     pub target: String,
+    pub ca_certificate: SecretRefConfig,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
+}
+
+/// One process identity shared by API and private management HTTPS listeners.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerTlsConfig {
+    pub enabled: bool,
+    pub certificate: SecretRefConfig,
+    pub private_key: SecretRefConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -249,6 +260,7 @@ impl Default for ServerConfig {
             host: IpAddr::from([127, 0, 0, 1]),
             port: 8080,
             context_path: "/api/v1".to_owned(),
+            tls: ServerTlsConfig::default(),
             authguard: AuthGuardIntegrationConfig::default(),
             shutdown_timeout: Duration::from_secs(15),
             request: RequestConfig::default(),
@@ -274,7 +286,27 @@ impl Default for AuthGuardScopeResolverConfig {
         Self {
             enabled: true,
             target: "http://127.0.0.1:8081".to_owned(),
+            ca_certificate: SecretRefConfig {
+                file: String::new(),
+                env: "AGENTVAULT__SERVER__AUTHGUARD__SCOPE_RESOLVER__CA_CERTIFICATE".to_owned(),
+            },
             timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+impl Default for ServerTlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            certificate: SecretRefConfig {
+                file: String::new(),
+                env: "AGENTVAULT__SERVER__TLS__CERTIFICATE".to_owned(),
+            },
+            private_key: SecretRefConfig {
+                file: String::new(),
+                env: "AGENTVAULT__SERVER__TLS__PRIVATE_KEY".to_owned(),
+            },
         }
     }
 }

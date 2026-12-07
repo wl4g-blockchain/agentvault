@@ -1,4 +1,6 @@
 from pathlib import Path
+import importlib.util
+import io
 import shutil
 import subprocess
 import tempfile
@@ -8,10 +10,80 @@ from unittest.mock import patch
 import yaml
 
 from util.authguard import E2EAuthguardDeployment
+from util.certificates import E2ECertificates
 from util.constant import E2EOtherDefinitions as Project
 
 
 class AuthguardDeploymentTest(unittest.TestCase):
+    def test_leaf_renewal_is_scoped_to_a_mismatched_chart_owned_certificate(self):
+        certificate = {
+            "apiVersion": "cert-manager.io/v1",
+            "kind": "Certificate",
+            "metadata": {"name": "business-tls"},
+            "spec": {"secretName": "business-tls"},
+        }
+        for current in ("current-ca", "old-ca"):
+            with self.subTest(current=current):
+                calls = []
+                runtime = SimpleNamespace(
+                    _helm=lambda *a: yaml.safe_dump(certificate),
+                    _apply_document=lambda document: None,
+                    _kubectl=lambda *a: calls.append(a)
+                    or (current if a[0] == "get" else ""),
+                )
+                pki = E2ECertificates(runtime, "identity")
+                pki.ca_data = "current-ca"
+                pki.prepare("business", Path("chart"), "business", ())
+                deletions = [call for call in calls if call[0] == "delete"]
+                self.assertEqual(
+                    deletions,
+                    [("delete", "secret", "business-tls", "-n", "business")]
+                    if current != "current-ca"
+                    else [],
+                )
+                self.assertTrue(all("tls.key" not in str(call) for call in calls))
+
+    def test_certificate_bootstrap_applies_only_selected_helm_pki(self):
+        script = Project.AGENTVAULT_CHART / "bootstrap/prepare-certificates.py"
+        spec = importlib.util.spec_from_file_location(
+            "agentvault_certificate_bootstrap", script
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        certificate = {
+            "apiVersion": "cert-manager.io/v1",
+            "kind": "Certificate",
+            "metadata": {"name": "business-tls"},
+            "spec": {"secretName": "business-tls"},
+        }
+        document = yaml.safe_dump_all(
+            [
+                {
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": {"name": "credentials"},
+                },
+                certificate,
+                {
+                    "apiVersion": "apps/v1",
+                    "kind": "Deployment",
+                    "metadata": {"name": "business"},
+                },
+            ]
+        )
+        with patch(
+            "sys.argv", [str(script), "--namespace", "review", "--release", "review"]
+        ), patch("sys.stdin", io.StringIO(document)), patch.object(
+            module.subprocess, "run"
+        ) as run:
+            module.CertificateBootstrap.main()
+        self.assertEqual(
+            list(yaml.safe_load_all(run.call_args_list[0].kwargs["input"])),
+            [certificate],
+        )
+        self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+        self.assertIn("--for=condition=Ready", run.call_args_list[1].args[0])
+
     @unittest.skipUnless(shutil.which("helm"), "Helm is required for Gateway rendering")
     def test_local_gateway_uses_the_official_chart_https_listener(self):
         rendered = subprocess.check_output(
@@ -66,23 +138,32 @@ class AuthguardDeploymentTest(unittest.TestCase):
             deployment = E2EAuthguardDeployment.__new__(E2EAuthguardDeployment)
             deployment.reports = Path(directory)
             jwk = {"kty": "RSA", "n": "modulus-value", "e": "AQAB"}
-            deployment.config = {
-                "authn": {"oidc": {"clients": {"worker": {"jwks": {"keys": [jwk]}}}}}
+            rendered = subprocess.check_output(
+                [
+                    "helm",
+                    "template",
+                    "review",
+                    str(Project.AGENTVAULT_CHART),
+                    "--values",
+                    str(E2EAuthguardDeployment.VALUES),
+                    "--set",
+                    "authguard-middleware.enabled=true",
+                ],
+                text=True,
+                timeout=30,
+            )
+            deployment.config = next(
+                yaml.safe_load(item["data"]["authguard.yaml"])
+                for item in yaml.safe_load_all(rendered)
+                if item
+                and item["kind"] == "ConfigMap"
+                and "authguard.yaml" in item.get("data", {})
+            )
+            deployment.config["authn"]["standalone"]["oidc"]["clients"]["worker"] = {
+                "jwks": {"keys": [jwk]}
             }
             deployment.values = {
-                "authguard-middleware": {
-                    "enabled": True,
-                    "authguard": {
-                        "authn": {
-                            "applications": {
-                                "agentvault": {
-                                    "hosts": ["agentvault.test"],
-                                    "returnUris": ["https://agentvault.test/**"],
-                                }
-                            }
-                        }
-                    },
-                }
+                "authguard-middleware": {"enabled": True, "authguard": {}}
             }
             path = deployment._values_file()
             rendered = subprocess.check_output(
@@ -105,36 +186,37 @@ class AuthguardDeploymentTest(unittest.TestCase):
                 and "authguard.yaml" in item.get("data", {})
             )
             self.assertEqual(
-                config["authn"]["oidc"]["clients"]["worker"]["jwks"]["keys"][0], jwk
+                config["authn"]["standalone"]["oidc"]["clients"]["worker"]["jwks"][
+                    "keys"
+                ][0],
+                jwk,
             )
 
     @unittest.skipUnless(
-        shutil.which("openssl"),
-        "OpenSSL is required for independent certificate verification",
+        shutil.which("openssl"), "OpenSSL is required for independent CA verification"
     )
-    def test_gateway_certificate_passes_strict_verification_only_for_its_test_host(
-        self,
-    ):
+    def test_shared_issuer_is_a_strict_ca_with_matching_private_key(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        key, authority = E2ECertificates.authority()
+        certificate = x509.load_pem_x509_certificate(authority)
+        private = serialization.load_pem_private_key(key, password=None)
+        assert (
+            certificate.public_key().public_numbers()
+            == private.public_key().public_numbers()
+        )
+        assert certificate.extensions.get_extension_for_class(
+            x509.BasicConstraints
+        ).value.ca
         with tempfile.TemporaryDirectory() as directory:
-            deployment = E2EAuthguardDeployment.__new__(E2EAuthguardDeployment)
-            deployment.private = Path(directory)
-            _, chain = deployment._certificates()
-            leaf = deployment.private / "chain.pem"
-            leaf.write_bytes(chain)
-            command = [
-                "openssl",
-                "verify",
-                "-x509_strict",
-                "-CAfile",
-                str(deployment.ca),
-            ]
-            for host, accepted in ((deployment.HOST, True), ("other.test", False)):
-                result = subprocess.run(
-                    [*command, "-verify_hostname", host, str(leaf)],
-                    capture_output=True,
-                    timeout=10,
-                )
-                self.assertEqual(result.returncode == 0, accepted)
+            ca = Path(directory) / "ca.pem"
+            ca.write_bytes(authority)
+            subprocess.run(
+                ["openssl", "verify", "-x509_strict", "-CAfile", str(ca), str(ca)],
+                check=True,
+                capture_output=True,
+            )
 
     def test_bootstrap_sql_uses_stdin_and_the_database_pods_existing_secret_reference(
         self,

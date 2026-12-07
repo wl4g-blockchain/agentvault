@@ -25,7 +25,7 @@ names, selectors, ports, routes, security context, checksums or conditions.
 `bootstrap/` remains outside templates because runtime Secrets must exist before
 the chart is installed; Helm never generates payment keys or stores their values.
 
-AuthGuard **2.3.7** is pinned as the unmodified `authguard-charts` dependency,
+AuthGuard **2.4.0** is pinned as the unmodified `authguard-charts` dependency,
 aliased to `authguard-middleware`. Its `enabled` flag defaults to `false` and
 controls ownership by a separate, explicit middleware release. Normal AgentVault
 upgrades cannot upgrade or delete that release. The Gateway authenticates and
@@ -33,8 +33,9 @@ authorizes HTTP requests, then delivers a signed `x-authguard-context` or a
 short-lived `x-authguard-scope-token` to the AgentVault workload adapter. The
 `AGENTVAULT__SERVER__AUTHGUARD__DIRECT_CONTEXT_HMAC_KEY` value in the
 AgentVault secret must be identical to
-`AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY` in the separately
-managed AuthGuard secret.
+`AG_AUTHZ_SCOPE_HMAC_KEY` in the separate AuthZ role's `env` Secret payload.
+AuthN retains the existing `authguard-secrets` name; AuthZ uses
+`authguard-authz-secrets`. Canonical/MFA private credentials belong only to AuthN.
 
 Direct contexts are verified locally. Token-backed contexts are resolved over
 AuthGuard's internal scope gRPC service; the workload pod carries the
@@ -51,13 +52,18 @@ The API route carries the protected-route label. A cross-namespace Gateway also
 renders a narrowly targeted ReferenceGrant; configure the middleware policy's
 namespace selector and ensure its controller watches the application namespace.
 Applications and HTTPS return URIs belong under
-`authguard-middleware.authguard.authn.applications`. Production defaults do not
+`authguard-middleware.authguard.applications`. Production defaults do not
 invent public domains. Web and `/auth/*` must use the same Gateway origin.
 
 For the middleware-owned HTTPS Gateway, configure
-`authguard-middleware.envoy_gateway.ext_authz.gateway.tls` with `enabled: true`,
-the listener `port`, and an existing `certificateSecretName`. Set both business
-backend/frontend `route.sectionName: https` to bind them to that listener.
+`authguard-middleware.envoy_gateway.ext_authz.gateway.tls.port` and its owning
+`gateway.certs` settings. Select the shared platform issuer once through
+`global.pki.issuerRef`; keep `certmanager.enabled=false` when the platform owns
+the controller. Enable the business backend/frontend `certs.enabled` and bind
+their `route.sectionName: https`. Their own Certificates and BackendTLSPolicies
+verify Service DNS SANs and issuing CAs, including private management HTTPS and
+opaque scope gRPC. No application mTLS is required. Certs stay opt-in for normal
+private AgentVault releases. Re-signing stays disabled with the selected HMAC adapter.
 
 AgentVault itself owns only payment-domain checks: Client/Scenario ownership,
 Policy, approval, balance, signing, settlement, and Ledger invariants.
@@ -92,6 +98,13 @@ AuthGuard keeps its own database/cache dependencies and Secret.
 
 Install the middleware explicitly, using operator-provided public settings and
 pre-created Secrets. `AGENTVAULT_VALUES_FILE` must contain no secret values:
+
+The cert-manager controller must be ready first. Before each workload upgrade,
+render the same release/namespace/values and pipe them through
+`python3 deploy/helm/agentvault/bootstrap/prepare-certificates.py --namespace "$AGENTVAULT_NAMESPACE" --release <release>`
+(requires PyYAML). It applies only Helm-owned PKI and waits for real issuance;
+stop if preparation fails. Renewed file-loading identities require a controlled
+rollout; overlap CA trust during issuer rotation.
 
 ```bash
 helm upgrade --install agentvault-authguard deploy/helm/agentvault \

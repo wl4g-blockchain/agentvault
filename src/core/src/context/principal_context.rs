@@ -219,10 +219,20 @@ impl PrincipalContext {
 
 impl AuthGuardScopeResolver {
     fn from_config(config: &AuthGuardScopeResolverConfig) -> Result<Self> {
-        let endpoint = Endpoint::from_shared(config.target.clone())
+        let mut endpoint = Endpoint::from_shared(config.target.clone())
             .map_err(|error| Error::Config(format!("invalid AuthGuard scope resolver target: {error}")))?
             .connect_timeout(config.timeout)
             .timeout(config.timeout);
+        if config.target.starts_with("https://") {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let ca = SecretReader::read_ref(&config.ca_certificate, "AuthGuard scope CA", 64 * 1024)?;
+            endpoint = endpoint
+                .tls_config(
+                    tonic::transport::ClientTlsConfig::new()
+                        .ca_certificate(tonic::transport::Certificate::from_pem(ca.as_bytes())),
+                )
+                .map_err(|error| Error::Config(format!("invalid AuthGuard scope TLS: {error}")))?;
+        }
         Ok(Self {
             endpoint,
             timeout: config.timeout,

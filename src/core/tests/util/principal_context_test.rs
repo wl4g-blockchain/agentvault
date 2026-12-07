@@ -14,6 +14,95 @@ use crate::config::SecretRefConfig;
 
 const KEY: &[u8] = b"agentvault-authguard-test-context-key-minimum-32-bytes";
 
+struct TlsScopeService;
+
+#[tonic::async_trait]
+impl crate::authguard_access_wire::access_context_service_server::AccessContextService for TlsScopeService {
+    async fn resolve_scope(
+        &self,
+        _request: GrpcRequest<String>,
+    ) -> std::result::Result<tonic::Response<String>, tonic::Status> {
+        let now = PrincipalContext::epoch_seconds();
+        Ok(tonic::Response::new(
+            URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&json!({
+                    "version": 3, "principal_id": "principal:scope-tls",
+                    "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30
+                }))
+                .unwrap(),
+            ),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn scope_grpc_verifies_private_ca_and_service_san() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (close, stopped) = tokio::sync::oneshot::channel();
+    let server_identity =
+        tonic::transport::Identity::from_pem(identity.cert.pem(), identity.signing_key.serialize_pem());
+    let server = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .tls_config(tonic::transport::ServerTlsConfig::new().identity(server_identity))
+            .unwrap()
+            .add_service(
+                crate::authguard_access_wire::access_context_service_server::AccessContextServiceServer::new(
+                    TlsScopeService,
+                ),
+            )
+            .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    let directory = TempDir::new().unwrap();
+    let ca = directory.path().join("ca.pem");
+    fs::write(&ca, identity.cert.pem()).unwrap();
+    fs::set_permissions(&ca, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut config = AuthGuardScopeResolverConfig {
+        target: format!("https://localhost:{port}"),
+        ca_certificate: SecretRefConfig {
+            file: ca.to_string_lossy().into_owned(),
+            env: String::new(),
+        },
+        ..Default::default()
+    };
+    let client = AuthGuardScopeResolver::from_config(&config).unwrap();
+    assert_eq!(
+        client.resolve("test-scope").await.unwrap().principal_id,
+        "principal:scope-tls"
+    );
+    config.target = format!("https://127.0.0.1:{port}");
+    assert_eq!(
+        AuthGuardScopeResolver::from_config(&config)
+            .unwrap()
+            .resolve("test-scope")
+            .await
+            .err(),
+        Some(PrincipalResolutionError::Unavailable)
+    );
+    let wrong = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    fs::write(&ca, wrong.cert.pem()).unwrap();
+    config.target = format!("https://localhost:{port}");
+    assert_eq!(
+        AuthGuardScopeResolver::from_config(&config)
+            .unwrap()
+            .resolve("test-scope")
+            .await
+            .err(),
+        Some(PrincipalResolutionError::Unavailable)
+    );
+    close.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 fn authguard_context() -> (TempDir, PrincipalContext) {
     let directory = TempDir::new().unwrap();
     let key_path = directory.path().join("context.key");

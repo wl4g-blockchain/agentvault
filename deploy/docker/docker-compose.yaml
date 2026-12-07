@@ -7,8 +7,15 @@ services:
     extends: { file: components.yaml, service: agentvault-jaeger }
   agentvault:
     extends: { file: components.yaml, service: agentvault }
+    env_file: ["${HELPER_INTERNAL_TLS_DIR:-./certs}/agentvault.env"]
+    environment:
+      AGENTVAULT__SERVER__TLS__ENABLED: "true"
   agentvault-web:
     extends: { file: components.yaml, service: agentvault-web }
+    environment: { AGENTVAULT_WEB_TLS_ENABLED: "true" }
+    volumes:
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/agentvault-web.crt:/run/agentvault/tls/tls.crt:ro"
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/agentvault-web.key:/run/agentvault/tls/tls.key:ro"
 
   authguard-postgres:
     image: registry.cn-shenzhen.aliyuncs.com/wl4g/bitnami_postgresql:18.3
@@ -32,8 +39,15 @@ services:
   authguard-authn:
     image: ${HELPER_INTERNAL_AUTHGUARD_IMAGE:?set HELPER_INTERNAL_AUTHGUARD_IMAGE in .env}
     command: [--config, /etc/authguard/authguard.yaml, authn]
-    env_file: ["${HELPER_INTERNAL_ENV_FILE:-.env}"]
-    environment: { AUTHGUARD__SERVER__SERVICE_NAME: authguard-authn }
+    env_file: ["${HELPER_INTERNAL_AUTHN_ENV_FILE:-./bootstrap/authguard-authn.env}", "${HELPER_INTERNAL_TLS_DIR:-./certs}/authn.env"]
+    environment:
+      AG_STORAGE_POSTGRES_PASSWORD: ${AUTHGUARD__STORAGE__POSTGRES__PASSWORD}
+      AG_CACHE_REDIS_PASSWORD: ${AUTHGUARD__CACHE__REDIS__PASSWORD}
+      AUTHGUARD__AUTHN__STANDALONE__PASSWORD__ENABLED: ${AUTHGUARD__AUTHN__STANDALONE__PASSWORD__ENABLED}
+      AUTHGUARD__AUTHN__STANDALONE__PASSWORD__TOTP__ENABLED: ${AUTHGUARD__AUTHN__STANDALONE__PASSWORD__TOTP__ENABLED}
+      AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__ENABLED: ${AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__ENABLED}
+      AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__RP_ID: ${AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__RP_ID}
+      AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__RP_ORIGIN: ${AUTHGUARD__AUTHN__STANDALONE__WEBAUTHN__RP_ORIGIN}
     volumes: ["./config/authguard.yaml:/etc/authguard/authguard.yaml:ro"]
     depends_on:
       authguard-postgres: { condition: service_healthy }
@@ -44,8 +58,10 @@ services:
   authguard-authz:
     image: ${HELPER_INTERNAL_AUTHGUARD_IMAGE:?set HELPER_INTERNAL_AUTHGUARD_IMAGE in .env}
     command: [--config, /etc/authguard/authguard.yaml, authz]
-    env_file: ["${HELPER_INTERNAL_ENV_FILE:-.env}"]
-    environment: { AUTHGUARD__SERVER__SERVICE_NAME: authguard-authz }
+    env_file: ["${HELPER_INTERNAL_AUTHZ_ENV_FILE:-./bootstrap/authguard-authz.env}", "${HELPER_INTERNAL_TLS_DIR:-./certs}/authz.env"]
+    environment:
+      AG_STORAGE_POSTGRES_PASSWORD: ${AUTHGUARD__STORAGE__POSTGRES__PASSWORD}
+      AG_CACHE_REDIS_PASSWORD: ${AUTHGUARD__CACHE__REDIS__PASSWORD}
     volumes: ["./config/authguard.yaml:/etc/authguard/authguard.yaml:ro"]
     depends_on:
       authguard-postgres: { condition: service_healthy }
@@ -56,12 +72,19 @@ services:
   authguard-web:
     image: ${HELPER_INTERNAL_AUTHGUARD_WEB_IMAGE:?set HELPER_INTERNAL_AUTHGUARD_WEB_IMAGE in .env}
     expose: [8080]
+    volumes:
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/authguard-web.crt:/etc/authguard/tls/tls.crt:ro"
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/authguard-web.key:/etc/authguard/tls/tls.key:ro"
     restart: unless-stopped
 
   envoy:
     image: registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4
     command: [-c, /etc/envoy/envoy.yaml, --log-level, info]
-    volumes: ["./config/envoy.yaml:/etc/envoy/envoy.yaml:ro"]
+    volumes:
+      - "./config/envoy.yaml:/etc/envoy/envoy.yaml:ro"
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/envoy.crt:/etc/envoy/tls.crt:ro"
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/envoy.key:/etc/envoy/tls.key:ro"
+      - "${HELPER_INTERNAL_TLS_DIR:-./certs}/ca.crt:/etc/envoy/ca.crt:ro"
     ports: ["8080:8080"]
     depends_on:
       agentvault: { condition: service_started }

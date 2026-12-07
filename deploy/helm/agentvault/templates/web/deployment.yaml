@@ -27,12 +27,19 @@ spec:
           imagePullPolicy: {{ $frontend.image.pullPolicy }}
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           ports: [{ name: http, containerPort: 8080 }]
+          {{- if $frontend.certs.enabled }}
+          env:
+            - { name: AGENTVAULT_WEB_TLS_ENABLED, value: "true" }
+          {{- end }}
           readinessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /, port: http, scheme: {{ ternary "HTTPS" "HTTP" $frontend.certs.enabled }} }
           livenessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /, port: http, scheme: {{ ternary "HTTPS" "HTTP" $frontend.certs.enabled }} }
           volumeMounts:
             - { name: runtime, mountPath: /tmp }
+            {{- if $frontend.certs.enabled }}
+            - { name: tls, mountPath: /run/agentvault/tls, readOnly: true }
+            {{- end }}
             {{- with $frontend.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -41,6 +48,10 @@ spec:
       volumes:
         - name: runtime
           emptyDir: { sizeLimit: 32Mi }
+        {{- if $frontend.certs.enabled }}
+        - name: tls
+          secret: { secretName: {{ include "agentvault.certs.secretName" (dict "root" . "component" "frontend") }} }
+        {{- end }}
         {{- with $frontend.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

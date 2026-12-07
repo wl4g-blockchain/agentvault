@@ -1,18 +1,17 @@
 # AuthGuard owns HTTP authentication and authorization. Secrets are supplied by
-# .env through the standard AUTHGUARD__... reflected configuration keys.
+# role-specific env files plus the selected AUTHGUARD__... configuration keys.
 server:
-  service_name: authguard-authz
-  host: 0.0.0.0
-  port: 8080
-  authn_port: 8082
-  scope_port: 8081
+  authn: { service_name: authguard-authn, api_http_bind: "0.0.0.0:8082" }
+  authz: { service_name: authguard-authz, api_http_bind: "0.0.0.0:9090", ext_auth_grpc_bind: "0.0.0.0:8080", scope_grpc_bind: "0.0.0.0:8081", api_key: "${AG_AUTHZ_API_KEY}" }
+  tls:
+    certificate_base64: "${AG_RUNTIME_TLS_CERTIFICATE_BASE64}"
+    private_key_base64: "${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}"
   shutdown_timeout: 15s
   request: { max_message_bytes: 1048576, timeout: 5s }
   response: { max_message_bytes: 1048576 }
   performance: { worker_threads: 2, max_in_flight_requests: 4096 }
   deployment: { replica_count: 1 }
 
-secrets: { env_file: "" }
 logging: { mode: JSON, level: info,tower_http=info }
 mgmt:
   enabled: true
@@ -23,27 +22,31 @@ mgmt:
   metrics: { enabled: true, path: /metrics }
   otel: { enabled: false, endpoint: "", protocol: grpc, timeout: 5s, sample_rate: 1.0 }
 
-authn:
-  challengeTtl: 5m
-  providers: {}
-  totp: { enabled: false, credentialEncryptionKey: "", issuer: AgentVault, digits: 6, stepSeconds: 30, skew: 1 }
-  applications:
+applications:
     agentvault:
       hosts: [localhost, agentvault.local]
-      displayName: AgentVault
+      display_name: AgentVault
       logo: /mark.svg
-      returnUris: [http://localhost:8080/**, https://agentvault.local/**]
+      return_uris: [https://localhost:8080/**, https://agentvault.local/**]
+authn:
+  canonical:
+    challenge_ttl: 5m
+    account_linking: { strategy: explicit, authoritative_providers: [], allow_link: {} }
+    token: { issuer: "https://localhost:8080", audience: authguard, ttl: 5m, private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}" }
+  resign: { enabled: false, max_ttl: 60s, private_key_base64: "" }
   standalone:
-    enabled: false
-    issuer: authguard:standalone
-    password: { minLength: 12 }
-    webauthn: { enabled: false, rpId: "", rpOrigin: "", rpName: AgentVault }
-  wallet: { enabled: false, domain: "", uri: "", statement: Sign in to AgentVault, rpcTimeout: 5s, chains: { eip155: {}, solana: [], bip122: {} } }
-  accountLinking: { strategy: explicit, authoritativeProviders: [], allowLink: {} }
-  token: { issuer: authguard-authn, audience: authguard, ttl: 5m, privateKey: "", privateKeyB64: "", privateKeyFile: "" }
+    password:
+      enabled: false
+      min_length: 12
+      # New Internet-dependent public enrollment is opt-in; local invitations remain available.
+      registration: { public: { enabled: false }, invitation: { enabled: true } }
+      totp: { enabled: false, credential_encryption_key_base64: "${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}", digits: 6, step_seconds: 30, skew: 1 }
+    webauthn: { enabled: false, rp_id: "", rp_origin: "", rp_name: AgentVault }
+    wallet: { enabled: false, domain: "", uri: "", statement: Sign in to AgentVault, rpc_timeout: 5s, chains: { eip155: {}, solana: [], bip122: {} } }
+  federation:
+    oauth2: { providers: {} }
 
 authz:
-  api: { enabled: true, host: 0.0.0.0, port: 9090, token: "" }
   identity:
     token_header: authorization
     principal_id_claim: principal_id
@@ -52,11 +55,10 @@ authz:
   scope_delivery:
     direct_urn_limit: 32
     max_direct_header_bytes: 8192
-    direct_context_hmac_key: ""
+    direct_context_hmac_key: "${AG_AUTHZ_SCOPE_HMAC_KEY}"
     context_ttl: 30s
     scope_token_ttl: 30s
-  principal_discovery: { keycloak: [], ldap: [], custom: [], scim: { enabled: false, discovery_id: corporate-scim, issuer: "" } }
-  resign: { enabled: false, max_ttl: 60s, private_key_b64: "" }
+  principal_discovery: { scim: { enabled: false, issuer: "" } }
 
 storage:
   provider: Postgres
@@ -65,7 +67,7 @@ storage:
   postgres:
     url: postgresql://authguard-postgres:5432/authguard?sslmode=disable
     username: authguard
-    password: ""
+    password: "${AG_STORAGE_POSTGRES_PASSWORD}"
     max_connections: 20
     min_connections: 0
     connect_timeout: 5s
@@ -78,7 +80,7 @@ cache:
   redis:
     nodes: [redis://authguard-redis:6379]
     username: default
-    password: ""
+    password: "${AG_CACHE_REDIS_PASSWORD}"
     key_prefix: authguard
     connection_timeout: 3s
     response_timeout: 6s
@@ -86,3 +88,5 @@ cache:
     max_retry_wait: 65s
     min_retry_wait: 1280ms
     read_from_replica: false
+
+tls: { enabled: true, trust_ca_cert_base64: "${AG_RUNTIME_TRUST_CA_CERT_BASE64}" }

@@ -1379,6 +1379,7 @@ class E2ES01StructureVerifier:
                     raise RuntimeError(f"removed case path must not remain: {legacy}")
             expected = {
                 "authguard.py",
+                "certificates.py",
                 "__init__.py",
                 "images.py",
                 "constant.py",
@@ -1397,6 +1398,7 @@ class E2ES01StructureVerifier:
                 raise RuntimeError(f"util modules drifted: {sorted(actual)}")
             utility_classes = {
                 "authguard": {"E2EAuthguardDeployment"},
+                "certificates": {"E2ECertificates"},
                 "process": {"E2EProcessHelper"},
                 "images": {"E2EImagesDefinitions"},
                 "postgres": {"E2EPostgresImporter", "E2EPostgresChecker"},

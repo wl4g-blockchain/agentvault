@@ -64,6 +64,7 @@ spec:
             - name: {{ $name }}
               value: {{ tpl ($value | toString) $ | quote }}
             {{- end }}
+            {{- include "agentvault.certs.backendEnv" . | nindent 12 }}
           {{- if or (eq $provider "gcp") (eq $provider "aws") }}
             - name: AGENTVAULT__SECRETS__ENV_FILE
               value: {{ include "agentvault.csiSecretsMountPath" . }}/env
@@ -109,6 +110,7 @@ spec:
             - name: {{ $name }}
               value: {{ tpl ($value | toString) $ | quote }}
             {{- end }}
+            {{- include "agentvault.certs.backendEnv" . | nindent 12 }}
           {{- if or (eq $provider "gcp") (eq $provider "aws") }}
             - name: AGENTVAULT__SECRETS__ENV_FILE
               value: {{ include "agentvault.csiSecretsMountPath" . }}/env
@@ -124,9 +126,9 @@ spec:
           ports:
             - { name: api, containerPort: {{ $backend.service.apiPort }} }
             - { name: management, containerPort: {{ $backend.service.managementPort }} }
-          startupProbe: { httpGet: { path: /healthz, port: management }, periodSeconds: 2, failureThreshold: 30 }
-          livenessProbe: { httpGet: { path: /healthz, port: management }, periodSeconds: 10, timeoutSeconds: 2 }
-          readinessProbe: { httpGet: { path: /readyz, port: management }, periodSeconds: 5, timeoutSeconds: 2 }
+          startupProbe: { httpGet: { path: /healthz, port: management, scheme: {{ ternary "HTTPS" "HTTP" $backend.certs.enabled }} }, periodSeconds: 2, failureThreshold: 30 }
+          livenessProbe: { httpGet: { path: /healthz, port: management, scheme: {{ ternary "HTTPS" "HTTP" $backend.certs.enabled }} }, periodSeconds: 10, timeoutSeconds: 2 }
+          readinessProbe: { httpGet: { path: /readyz, port: management, scheme: {{ ternary "HTTPS" "HTTP" $backend.certs.enabled }} }, periodSeconds: 5, timeoutSeconds: 2 }
           resources:
             {{- toYaml $backend.resources | nindent 12 }}
           {{- if or $runtimeConfig (eq $provider "gcp") (eq $provider "aws") }}

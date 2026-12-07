@@ -20,3 +20,7 @@ use-cases/*/reports/
 
 # Local upstream references
 /.agents/references/
+
+# Local Docker TLS identities and role-owned credential payloads.
+/deploy/docker/certs/
+/deploy/docker/bootstrap/authguard-*.env

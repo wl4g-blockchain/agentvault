@@ -1,8 +1,14 @@
 //! HTTP listener and identity/timeout middleware over pre-registered API routes.
 use crate::{
-    apm::trace_http_request, apm::AgentVaultMetrics, config::ServerConfig, util::api_error::ApiError,
-    util::principal_context::PrincipalContext, util::principal_context::PrincipalResolutionError,
-    util::runtime::RuntimeComponent, util::runtime::Shutdown,
+    apm::trace_http_request,
+    apm::AgentVaultMetrics,
+    config::{ServerConfig, ServerTlsConfig},
+    util::api_error::ApiError,
+    util::principal_context::PrincipalContext,
+    util::principal_context::PrincipalResolutionError,
+    util::runtime::RuntimeComponent,
+    util::runtime::Shutdown,
+    util::secret::SecretReader,
 };
 use anyhow::Context as _;
 use async_trait::async_trait;
@@ -10,7 +16,7 @@ use axum::{
     body::Body, extract::DefaultBodyLimit, extract::MatchedPath, extract::Request, extract::State, http::StatusCode,
     middleware, middleware::Next, response::IntoResponse, response::Response, Router,
 };
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 #[derive(Clone)]
 struct ApiMiddlewareState {
     principal_context: PrincipalContext,
@@ -50,16 +56,60 @@ impl HttpApiServer {
         Self { config, router: routes }
     }
 
-    async fn serve(self, mut shutdown: Shutdown) -> anyhow::Result<()> {
+    async fn serve(self, shutdown: Shutdown) -> anyhow::Result<()> {
         let address = std::net::SocketAddr::new(self.config.host, self.config.port);
+        HttpListener::serve(address, self.router, &self.config.tls, shutdown).await
+    }
+}
+
+/// Shared API/management transport. TLS authenticates the server, without client certificates.
+pub(crate) struct HttpListener;
+
+impl HttpListener {
+    pub(crate) async fn serve(
+        address: std::net::SocketAddr,
+        router: Router,
+        tls: &ServerTlsConfig,
+        mut shutdown: Shutdown,
+    ) -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind(address)
             .await
-            .with_context(|| format!("bind API listener {address}"))?;
-        tracing::info!(server.address = %address, "AgentVault API listening");
-        axum::serve(listener, self.router)
-            .with_graceful_shutdown(async move { shutdown.cancelled().await })
-            .await
-            .context("serve AgentVault API")
+            .with_context(|| format!("bind HTTP listener {address}"))?;
+        Self::serve_bound(listener, router, tls, async move { shutdown.cancelled().await }).await
+    }
+
+    async fn serve_bound(
+        listener: tokio::net::TcpListener,
+        router: Router,
+        tls: &ServerTlsConfig,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> anyhow::Result<()> {
+        tracing::info!(server.address = %listener.local_addr()?, tls.enabled = tls.enabled, "AgentVault listener bound");
+        if !tls.enabled {
+            return axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown)
+                .await
+                .context("serve HTTP");
+        }
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certificate = SecretReader::read_ref(&tls.certificate, "TLS certificate", 64 * 1024)?;
+        let key = SecretReader::read_ref(&tls.private_key, "TLS private key", 64 * 1024)?;
+        let identity =
+            axum_server::tls_rustls::RustlsConfig::from_pem(certificate.as_bytes().to_vec(), key.as_bytes().to_vec())
+                .await
+                .context("load HTTPS identity")?;
+        let handle = axum_server::Handle::new();
+        let server = axum_server::from_tcp_rustls(listener.into_std()?, identity)?
+            .handle(handle.clone())
+            .serve(router.into_make_service());
+        tokio::pin!(server);
+        tokio::select! {
+            result = &mut server => result.context("serve HTTPS"),
+            () = shutdown => {
+                handle.graceful_shutdown(None);
+                server.await.context("drain HTTPS")
+            }
+        }
     }
 }
 
