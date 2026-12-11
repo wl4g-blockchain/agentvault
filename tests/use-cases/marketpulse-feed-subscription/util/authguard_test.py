@@ -159,7 +159,7 @@ class AuthguardDeploymentTest(unittest.TestCase):
                 and item["kind"] == "ConfigMap"
                 and "authguard.yaml" in item.get("data", {})
             )
-            deployment.config["authn"]["standalone"]["oidc"]["clients"]["worker"] = {
+            deployment.config["authn"]["standalone"]["oidc_server"]["clients"]["worker"] = {
                 "jwks": {"keys": [jwk]}
             }
             deployment.values = {
@@ -186,7 +186,7 @@ class AuthguardDeploymentTest(unittest.TestCase):
                 and "authguard.yaml" in item.get("data", {})
             )
             self.assertEqual(
-                config["authn"]["standalone"]["oidc"]["clients"]["worker"]["jwks"][
+                config["authn"]["standalone"]["oidc_server"]["clients"]["worker"]["jwks"][
                     "keys"
                 ][0],
                 jwk,

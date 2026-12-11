@@ -19,7 +19,7 @@ use crate::{
 const ACCESS_CONTEXT_HEADER: &str = "x-authguard-context";
 const SCOPE_TOKEN_HEADER: &str = "x-authguard-scope-token";
 const ACCESS_CONTEXT_PREFIX: &str = "agctx1";
-const ACCESS_CONTEXT_VERSION: u8 = 3;
+const ACCESS_CONTEXT_VERSION: u8 = 4;
 const MAX_CONTEXT_BYTES: usize = 8 * 1024;
 const MAX_PRINCIPAL_BYTES: usize = 512;
 const MIN_HMAC_KEY_BYTES: usize = 32;
@@ -95,7 +95,7 @@ pub enum PrincipalResolutionError {
     Unavailable,
 }
 
-/// Adapter for `AuthGuard`'s signed v3 direct access context.
+/// Adapter for `AuthGuard`'s signed v4 direct access context.
 ///
 /// This is deliberately not an authentication subsystem: it accepts no JWT,
 /// cookie, password, or API key and performs no policy decision. The edge owns

@@ -20,7 +20,7 @@ class E2ES15IdentityBoundaryVerifier:
             base64.urlsafe_b64encode(
                 json.dumps(
                     {
-                        "version": 3,
+                        "version": 4,
                         "principal_id": principal,
                         "issued_at_epoch_seconds": now - 120 if expires < 0 else now,
                         "expires_at_epoch_seconds": now + expires,

@@ -26,7 +26,7 @@ impl crate::authguard_access_wire::access_context_service_server::AccessContextS
         Ok(tonic::Response::new(
             URL_SAFE_NO_PAD.encode(
                 serde_json::to_vec(&json!({
-                    "version": 3, "principal_id": "principal:scope-tls",
+                    "version": 4, "principal_id": "principal:scope-tls",
                     "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30
                 }))
                 .unwrap(),
@@ -124,7 +124,7 @@ fn decodes_token_backed_context_with_the_same_lifetime_rules() {
     let now = PrincipalContext::epoch_seconds();
     let encoded = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({
-            "version": 3,
+            "version": 4,
             "principal_id": "principal:token-backed",
             "action": "agentvault.api.use",
             "resource_urn": "urn:authguard:prod:agentvault:global:example:api",
@@ -145,7 +145,7 @@ fn decodes_token_backed_context_with_the_same_lifetime_rules() {
 fn signed_context(principal: &str, issued_at: u64, expires_at: u64) -> String {
     let payload = URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({
-            "version": 3,
+            "version": 4,
             "principal_id": principal,
             "action": "agentvault.api.use",
             "resource_urn": "urn:authguard:prod:agentvault:global:example:api",
