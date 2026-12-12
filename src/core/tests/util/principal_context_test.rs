@@ -295,10 +295,7 @@ async fn compiles_granted_entitlement_urns_into_driver_bound_row_predicates() {
     assert_eq!(principal.as_str(), "principal:marketpulse");
 
     let scope = principal.compile_entitlement_scope("pay_client").unwrap();
-    assert_eq!(
-        scope.where_clause,
-        "(id = $1) OR (id = $2)"
-    );
+    assert_eq!(scope.where_clause, "(id = $1) OR (id = $2)");
     assert_eq!(scope.args, vec!["abc".to_owned(), "def".to_owned()]);
     assert!(principal.compile_entitlement_scope("pay_scenario").is_none());
 }

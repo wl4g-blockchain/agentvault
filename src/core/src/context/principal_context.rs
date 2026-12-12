@@ -274,9 +274,7 @@ impl PrincipalContext {
                                 PrincipalContext::epoch_seconds(),
                             )
                         })
-                        .and_then(|context| {
-                            CallerPrincipal::trusted(&context.principal_id, context.entitlement)
-                        })
+                        .and_then(|context| CallerPrincipal::trusted(&context.principal_id, context.entitlement))
                         .map(Some)
                         .ok_or(PrincipalResolutionError::Invalid);
                 }
