@@ -191,7 +191,7 @@ class E2EAuthguardDeployment:
             "BEGIN;\n"
             f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','USER','AgentVault entitlement approver');\n"
             f"INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES "
-            f"('{identity}','{principal}','standalone','{self.origin}','agentvault-approver@example.test');\n"
+            f"('{identity}','{principal}','standalone','authguard:standalone','agentvault-approver@example.test');\n"
             "COMMIT;\n"
         )
         command = self.runtime._privileged_command(
