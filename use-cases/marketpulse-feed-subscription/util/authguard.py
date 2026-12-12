@@ -264,10 +264,6 @@ class E2EAuthguardDeployment:
         config["cache"]["redis"]["password"] = "${AG_E2E_REDIS_PASSWORD}"
         config["cache"]["redis"]["key_prefix"] = self.database
         config["authn"]["canonical"]["token"]["issuer"] = self.origin
-        config["authn"]["canonical"]["account_linking"]["strategy"] = "first-login"
-        config["authn"]["canonical"]["account_linking"]["authoritative_providers"] = [
-            "standalone"
-        ]
         password = config["authn"]["standalone"]["password"]
         password["enabled"] = True
         password["totp"]["enabled"] = True
@@ -275,7 +271,7 @@ class E2EAuthguardDeployment:
         password["totp"][
             "credential_encryption_key_base64"
         ] = "${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}"
-        config["authn"]["standalone"]["oidc"].update(
+        config["authn"]["standalone"]["oidc_server"].update(
             enabled=True,
             clients={
                 "agentvault": {

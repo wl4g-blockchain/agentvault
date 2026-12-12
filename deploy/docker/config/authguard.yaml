@@ -31,7 +31,7 @@ applications:
 authn:
   canonical:
     challenge_ttl: 5m
-    account_linking: { strategy: explicit, authoritative_providers: [], allow_link: {} }
+    account_linking: { support_providers: [] }
     token: { issuer: "https://localhost:8080", audience: authguard, ttl: 5m, private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}" }
   resign: { enabled: false, max_ttl: 60s, private_key_base64: "" }
   standalone:

@@ -23,7 +23,7 @@ AuthGuard, `/api/v1/*` is forwarded to AgentVault, and `/` serves the Dashboard.
 Management port `9091` is loopback-only. Every business SDK uses the same
 standard HTTP API through this edge.
 
-AuthGuard 2.4.0 uses verified TLS on every application hop, including the scope
+AuthGuard 4.0.0 uses verified TLS on every application hop, including the scope
 gRPC service. Plain HTTP on the same public port only issues a 308 redirect.
 Trust `deploy/docker/certs/ca.crt` in the development browser or use it as the
 SDK CA bundle. The local bootstrap retains existing CA/leaf files, creates

@@ -148,7 +148,7 @@ impl PriceApiFixture {
         let now = u64::try_from(SystemUnixClock.now().unwrap()).unwrap();
         let payload = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&serde_json::json!({
-                "version":3,"principal_id":principal,"issued_at_epoch_seconds":now,"expires_at_epoch_seconds":now+30
+                "version":4,"principal_id":principal,"issued_at_epoch_seconds":now,"expires_at_epoch_seconds":now+30
             }))
             .unwrap(),
         );

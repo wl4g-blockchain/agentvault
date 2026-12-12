@@ -80,7 +80,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             case.browser(stack)
         evidence = {
             "origin": case.origin,
-            "authguard_version": "2.4.0",
+            "authguard_version": "4.0.0",
             "middleware_revision": case.revision,
             "checks": case.checks,
             "screenshots": [
@@ -91,7 +91,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         path.write_text(json.dumps(evidence, indent=2))
         return "\n".join(
             [
-                "Real AuthGuard 2.4.0, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
+                "Real AuthGuard 4.0.0, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
                 *[f"- {item}" for item in case.checks],
                 f"Evidence: {path}",
             ]
@@ -144,7 +144,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             .decode()
             .rstrip("=")
         )
-        self.config["authn"]["standalone"]["oidc"]["clients"]["agentvault-worker"] = {
+        self.config["authn"]["standalone"]["oidc_server"]["clients"]["agentvault-worker"] = {
             "grant_types": ["client_credentials"],
             "token_endpoint_auth_method": "private_key_jwt",
             "principal_id": self.worker,
