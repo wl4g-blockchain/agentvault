@@ -75,12 +75,13 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             case.middleware()
             case.gateway(stack)
             case.identities()
+            case.entitlement()
             case.business()
             case.protocol()
             case.browser(stack)
         evidence = {
             "origin": case.origin,
-            "authguard_version": "4.0.0",
+            "authguard_version": "4.0.1",
             "middleware_revision": case.revision,
             "checks": case.checks,
             "screenshots": [
@@ -91,7 +92,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         path.write_text(json.dumps(evidence, indent=2))
         return "\n".join(
             [
-                "Real AuthGuard 4.0.0, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
+                "Real AuthGuard 4.0.1, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
                 *[f"- {item}" for item in case.checks],
                 f"Evidence: {path}",
             ]
@@ -250,6 +251,46 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
                 "status", self.RELEASE, "-n", self.NAMESPACE, "-o", "json"
             )
         )["version"]
+
+    def entitlement(self) -> None:
+        approver = self._entitlement_approver()
+        self.enable_entitlement(approver)
+        catalog = self.runtime._kubectl(
+            "get",
+            "configmap",
+            f"{self.RELEASE}-entitlement",
+            "-n",
+            self.NAMESPACE,
+            "-o",
+            "jsonpath={.data.entitlement\\.yaml}",
+        )
+        assert "service: agentvault" in catalog
+        assert "urn:iam:e2e:global:agentvault:agentvault-e2e:client/*" in catalog
+        deployment = json.loads(
+            self.runtime._kubectl(
+                "get",
+                "deployment",
+                f"{self.RELEASE}-authz",
+                "-n",
+                self.NAMESPACE,
+                "-o",
+                "json",
+            )
+        )
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        assert any(
+            mount.get("mountPath") == "/etc/authz/entitlement.yaml"
+            and mount.get("subPath") == "entitlement.yaml"
+            for mount in container["volumeMounts"]
+        )
+        assert any(
+            env["name"] == "AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE"
+            and env["value"] == "/etc/authz/entitlement.yaml"
+            for env in container["env"]
+        )
+        self.checks.append(
+            "Resource entitlement enabled with AgentVault L1 catalog and bootstrap approver"
+        )
 
     def protocol(self) -> None:
         gateway = json.loads(

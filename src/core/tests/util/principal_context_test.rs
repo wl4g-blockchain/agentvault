@@ -247,3 +247,58 @@ async fn disabled_authguard_is_explicitly_unrestricted() {
         UNRESTRICTED_PRINCIPAL
     );
 }
+
+fn signed_entitlement_context(principal: &str, issued_at: u64, expires_at: u64) -> String {
+    let payload = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "version": 4,
+            "principal_id": principal,
+            "issued_at_epoch_seconds": issued_at,
+            "expires_at_epoch_seconds": expires_at,
+            "entitlement": [
+                {
+                    "urn": "urn:iam:e2e:global:agentvault:agentvault-e2e:client/abc",
+                    "scope": "client.read",
+                    "method": "GET",
+                    "resource_filter": {
+                        "table": "pay_client",
+                        "field_map": {"client": "id"}
+                    }
+                },
+                {
+                    "urn": "urn:iam:e2e:global:agentvault:agentvault-e2e:client/def",
+                    "scope": "client.read",
+                    "method": "GET",
+                    "resource_filter": {
+                        "table": "pay_client",
+                        "field_map": {"client": "id"}
+                    }
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    let input = format!("agctx1.{payload}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(KEY).unwrap();
+    mac.update(input.as_bytes());
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
+
+#[tokio::test]
+async fn compiles_granted_entitlement_urns_into_driver_bound_row_predicates() {
+    let (_directory, context) = authguard_context();
+    let now = PrincipalContext::epoch_seconds();
+    let signed = signed_entitlement_context("principal:marketpulse", now, now + 30);
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCESS_CONTEXT_HEADER, HeaderValue::from_str(&signed).unwrap());
+    let principal = context.resolve_request(&headers).await.unwrap().unwrap();
+    assert_eq!(principal.as_str(), "principal:marketpulse");
+
+    let scope = principal.compile_entitlement_scope("pay_client").unwrap();
+    assert_eq!(
+        scope.where_clause,
+        "(id = $1) OR (id = $2)"
+    );
+    assert_eq!(scope.args, vec!["abc".to_owned(), "def".to_owned()]);
+    assert!(principal.compile_entitlement_scope("pay_scenario").is_none());
+}

@@ -12,6 +12,7 @@ type Workspace = {
   location: Location
   renderLocation: Location
   access: boolean
+  profile: boolean
   locale: Locale
   theme: Theme
   effectiveTheme: 'light' | 'dark'
@@ -20,6 +21,7 @@ type Workspace = {
   setTheme: (theme: Theme) => void
   setApiToken: (token: string) => void
   openAccess: () => void
+  openProfile: () => void
   returnToWorkspace: () => void
 }
 const WorkspaceContext = createContext<Workspace | null>(null)
@@ -27,9 +29,11 @@ const locales: readonly Locale[] = ['en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'ko_KR',
 const themes: readonly Theme[] = ['light', 'dark', 'system']
 const remote = {
   access: lazy(() => import('authguard/AccessManagement')),
+  profilePage: lazy(() => import('authguard/Profile')),
   language: lazy(() => import('authguard/LanguageMenuItem')),
   theme: lazy(() => import('authguard/ThemeMenuItem')),
   menu: lazy(() => import('authguard/AccessManagementMenuItem')),
+  profile: lazy(() => import('authguard/ProfileMenuItem')),
   credential: lazy(() => import('authguard/ApiTokenMenuItem')),
   signOut: lazy(() => import('authguard/SignOutMenuItem')),
 }
@@ -38,11 +42,16 @@ export function isAccessManagement(path: string) {
   return path === '/access-management' || path.startsWith('/access-management/')
 }
 
+export function isProfile(path: string) {
+  return path === '/profile' || path.startsWith('/profile/')
+}
+
 export function AuthguardProvider({ children }: { children: ReactNode }) {
   const location = useLocation()
   const navigate = useNavigate()
   const access = isAccessManagement(location.pathname)
-  const renderLocation: Location = access
+  const profile = isProfile(location.pathname)
+  const renderLocation: Location = access || profile
     ? location.state?.backgroundLocation ?? { ...location, pathname: '/', search: '', hash: '', state: null }
     : location
   const [locale, setLocale] = useState<Locale>(() => {
@@ -67,9 +76,10 @@ export function AuthguardProvider({ children }: { children: ReactNode }) {
     window.localStorage.setItem('agentvault.theme', theme)
   }, [locale, theme])
   return <WorkspaceContext.Provider value={{
-    location, renderLocation, access, locale, theme, apiToken, setLocale, setTheme, setApiToken,
+    location, renderLocation, access, profile, locale, theme, apiToken, setLocale, setTheme, setApiToken,
     effectiveTheme: theme === 'system' ? (systemDark ? 'dark' : 'light') : theme,
     openAccess: () => { if (!access) navigate('/access-management', { state: { backgroundLocation: location } }) },
+    openProfile: () => { if (!profile) navigate('/profile', { state: { backgroundLocation: location } }) },
     returnToWorkspace: () => navigate(renderLocation.pathname + renderLocation.search + renderLocation.hash),
   }}>{children}</WorkspaceContext.Provider>
 }
@@ -97,6 +107,21 @@ export function AuthguardAccess() {
     <Suspense fallback={<div className="access-feedback" role="status">{chinese ? '正在加载访问管理…' : 'Loading Access Management…'}</div>}>
       <remote.access authguard_locale={workspace.locale} authguard_theme={workspace.theme}
         authguard_api_token={workspace.apiToken} authguard_on_return={workspace.returnToWorkspace} />
+    </Suspense>
+  </RemoteBoundary>
+}
+
+export function AuthguardProfilePage() {
+  const workspace = useAuthguard()
+  const chinese = workspace.locale.startsWith('zh_')
+  const fallback = <div className="access-feedback" role="alert">
+    <p>{chinese ? '个人资料暂时无法加载' : 'Profile is temporarily unavailable'}</p>
+    <button className="secondary" onClick={workspace.returnToWorkspace}>{chinese ? '返回工作台' : 'Back to workspace'}</button>
+  </div>
+  return <RemoteBoundary fallback={fallback}>
+    <Suspense fallback={<div className="access-feedback" role="status">{chinese ? '正在加载个人资料…' : 'Loading Profile…'}</div>}>
+      <remote.profilePage authguard_locale={workspace.locale} authguard_theme={workspace.theme}
+        authguard_on_return={workspace.returnToWorkspace} />
     </Suspense>
   </RemoteBoundary>
 }
@@ -150,6 +175,7 @@ export function AuthguardProfile() {
       {item('Language', <remote.language {...props} />)}
       {item('Theme', <remote.theme {...props} />)}
       {item('Access Management', <remote.menu {...props} authguard_on_access_management={() => { setOpen(false); workspace.openAccess() }} />)}
+      {item('Profile', <remote.profile {...props} authguard_on_profile={() => { setOpen(false); workspace.openProfile() }} />)}
       {isAccessManagement(location.pathname) && item('API credential', <remote.credential {...props}
         authguard_api_token={workspace.apiToken} authguard_on_api_token_change={workspace.setApiToken} />)}
       {authenticated && item('Sign out', <remote.signOut {...props} authguard_on_sign_out={signOut} />)}
