@@ -3,7 +3,7 @@ import {
   Landmark, Network, PanelLeftClose, Scale, ShieldCheck, Users, WalletCards,
 } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { AuthguardAccess, AuthguardProfile, useAuthguard } from '../security/authguard'
+import { AuthguardAccess, AuthguardProfile, AuthguardProfilePage, useAuthguard } from '../security/authguard'
 
 const transactionLinks = [
   { to: '/payer', label: 'Payer transactions', icon: ArrowUpRight },
@@ -25,8 +25,8 @@ const operationsLinks = [
 export function DashboardLayout() {
   const workspace = useAuthguard()
   const access = workspace.access
-  return <div className={`app-shell${access ? ' access-management' : ''}`} data-agentvault-theme={workspace.effectiveTheme}>
-    {!access && <aside className="sidebar">
+  return <div className={`app-shell${access || workspace.profile ? ' access-management' : ''}`} data-agentvault-theme={workspace.effectiveTheme}>
+    {!access && !workspace.profile && <aside className="sidebar">
       <NavLink to="/" className="brand" aria-label="AgentVault overview">
         <span><Landmark /></span>
         <div><b>AgentVault</b><small>PAYMENT OPERATIONS</small></div>
@@ -48,8 +48,9 @@ export function DashboardLayout() {
         <div className="context"><PanelLeftClose /><span>Enterprise machine-payment middleware</span></div>
         <div className="topbar-actions"><div className="auth-mode"><i /> same-origin identity</div><AuthguardProfile /></div>
       </header>
-      <div className="page" hidden={access}><Outlet /></div>
+      <div className="page" hidden={access || workspace.profile}><Outlet /></div>
       {access && <div className="page access-page"><AuthguardAccess /></div>}
+      {workspace.profile && !access && <div className="page access-page"><AuthguardProfilePage /></div>}
     </main>
   </div>
 }

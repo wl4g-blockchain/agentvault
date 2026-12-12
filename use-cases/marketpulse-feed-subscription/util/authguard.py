@@ -35,6 +35,10 @@ class E2EAuthguardDeployment:
 
     VALUES = Project.AGENTVAULT_CONFIG / "authguard-values.yaml"
 
+    ENTITLEMENT_APPROVER = "019c3a51-0000-7000-8000-000000000001"
+
+    ENTITLEMENT_CATALOG = Project.AGENTVAULT_CONFIG / "entitlement-dev.yaml"
+
     def __init__(
         self, context, runtime, chart: Path, namespace: str, base_values: Path
     ):
@@ -178,6 +182,83 @@ class E2EAuthguardDeployment:
         )
         self._input(command, sql)
         return principal
+
+    def _entitlement_approver(self) -> str:
+        """Materialize the fixed canonical USER that bootstraps entitlement approval."""
+        principal = self.ENTITLEMENT_APPROVER
+        identity = str(uuid7())
+        sql = (
+            "BEGIN;\n"
+            f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','USER','AgentVault entitlement approver');\n"
+            f"INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES "
+            f"('{identity}','{principal}','standalone','authguard:standalone','agentvault-approver@example.test');\n"
+            "COMMIT;\n"
+        )
+        command = self.runtime._privileged_command(
+            "kubectl",
+            "-n",
+            "e2e-agentvault-infra-system",
+            "exec",
+            "-i",
+            "postgres-0",
+            "--",
+            "sh",
+            "-ec",
+            'PGPASSWORD="$POSTGRES_POSTGRES_PASSWORD" exec psql -U postgres -v ON_ERROR_STOP=1 -d "$1"',
+            "sh",
+            self.database,
+        )
+        self._input(command, sql)
+        return principal
+
+    def enable_entitlement(self, approver: str) -> None:
+        """Enable AuthZ resource entitlement and mount the AgentVault L1 catalog."""
+        self.config.setdefault("authz", {}).setdefault("entitlement", {}).update(
+            {
+                "enabled": True,
+                "bootstrap_approvers": [approver],
+                "schema_file": "/etc/authz/schema/entitlement.v1.schema.json",
+                "definitions_file": "/etc/authz/entitlement.yaml",
+            }
+        )
+        self.runtime._kubectl(
+            "patch",
+            "configmap",
+            f"{self.RELEASE}-config",
+            "-n",
+            self.NAMESPACE,
+            "--type=merge",
+            "-p",
+            json.dumps(
+                {"data": {"authguard.yaml": yaml.safe_dump(self.config, sort_keys=False)}}
+            ),
+        )
+        catalog = self.ENTITLEMENT_CATALOG.read_text()
+        self.runtime._kubectl(
+            "patch",
+            "configmap",
+            f"{self.RELEASE}-entitlement",
+            "-n",
+            self.NAMESPACE,
+            "--type=merge",
+            "-p",
+            json.dumps({"data": {"entitlement.yaml": catalog}}),
+        )
+        self.runtime._kubectl(
+            "rollout",
+            "restart",
+            f"deployment/{self.RELEASE}",
+            "-n",
+            self.NAMESPACE,
+        )
+        self.runtime._kubectl(
+            "rollout",
+            "status",
+            f"deployment/{self.RELEASE}",
+            "-n",
+            self.NAMESPACE,
+            "--timeout=300s",
+        )
 
     def middleware(self) -> None:
         self._database()

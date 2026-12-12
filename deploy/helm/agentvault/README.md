@@ -25,7 +25,7 @@ names, selectors, ports, routes, security context, checksums or conditions.
 `bootstrap/` remains outside templates because runtime Secrets must exist before
 the chart is installed; Helm never generates payment keys or stores their values.
 
-AuthGuard **4.0.0** is pinned as the unmodified `authguard-charts` dependency,
+AuthGuard **4.0.1** is pinned as the unmodified `authguard-charts` dependency,
 aliased to `authguard-middleware`. Its `enabled` flag defaults to `false` and
 controls ownership by a separate, explicit middleware release. Normal AgentVault
 upgrades cannot upgrade or delete that release. The Gateway authenticates and

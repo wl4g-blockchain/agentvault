@@ -37,6 +37,18 @@ declare module 'authguard/AccessManagementMenuItem' {
   const authguard_remote: authguard_component<authguard_ui_props & { authguard_on_access_management: () => void; authguard_disabled?: boolean }>
   export default authguard_remote
 }
+declare module 'authguard/ProfileMenuItem' {
+  import type { ComponentType as authguard_component } from 'react'
+  import type { authguard_ui_props } from 'authguard/AccessManagement'
+  const authguard_remote: authguard_component<authguard_ui_props & { authguard_on_profile: () => void; authguard_disabled?: boolean }>
+  export default authguard_remote
+}
+declare module 'authguard/Profile' {
+  import type { ComponentType as authguard_component } from 'react'
+  import type { authguard_ui_props } from 'authguard/AccessManagement'
+  const authguard_remote: authguard_component<authguard_ui_props & { authguard_on_return: () => void; authguard_access_token?: string }>
+  export default authguard_remote
+}
 declare module 'authguard/ReturnToWorkspaceMenuItem' {
   import type { ComponentType as authguard_component } from 'react'
   import type { authguard_ui_props } from 'authguard/AccessManagement'

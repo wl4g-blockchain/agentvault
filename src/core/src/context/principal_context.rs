@@ -33,26 +33,87 @@ const SCOPE_TOKEN_ENCODED_BYTES: usize = 43;
 /// `AuthGuard`. `AgentVault` consumes only the official direct-context adapter
 /// wire and then applies its own payment-domain Client/Scenario mappings.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallerPrincipal(Arc<str>);
+pub struct CallerPrincipal {
+    principal: Arc<str>,
+    entitlement: Vec<EntitlementAccessRecord>,
+}
+
+/// A compiled SQL predicate derived from the caller's granted entitlement records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlScope {
+    pub where_clause: String,
+    pub args: Vec<String>,
+}
 
 impl CallerPrincipal {
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.principal
     }
 
-    fn trusted(value: &str) -> Option<Self> {
+    /// Compiles the caller's granted entitlement records for `table` into a
+    /// driver-bound row predicate. URN path segments are mapped to SQL columns
+    /// through each record's `resource_filter.field_map`; values are returned
+    /// as bound parameters, never concatenated into the clause.
+    #[must_use]
+    pub fn compile_entitlement_scope(&self, table: &str) -> Option<SqlScope> {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut args: Vec<String> = Vec::new();
+        for record in &self.entitlement {
+            let Some(resource_filter) = &record.resource_filter else {
+                continue;
+            };
+            if resource_filter.table != table {
+                continue;
+            }
+            let Some((_, path)) = record.urn.rsplit_once(':') else {
+                continue;
+            };
+            let mut record_clauses: Vec<String> = Vec::new();
+            let mut segments = path.split('/');
+            while let (Some(field), Some(value)) = (segments.next(), segments.next()) {
+                if matches!(field, "*" | "**") || matches!(value, "*" | "**") {
+                    continue;
+                }
+                let column = resource_filter.field_map.get(field).map_or(field, String::as_str);
+                args.push(value.to_owned());
+                record_clauses.push(format!("{column} = ${}", args.len()));
+            }
+            if !record_clauses.is_empty() {
+                clauses.push(record_clauses.join(" AND "));
+            }
+        }
+        if clauses.is_empty() {
+            return None;
+        }
+        Some(SqlScope {
+            where_clause: clauses
+                .into_iter()
+                .map(|clause| format!("({clause})"))
+                .collect::<Vec<_>>()
+                .join(" OR "),
+            args,
+        })
+    }
+
+    fn trusted(value: &str, entitlement: Vec<EntitlementAccessRecord>) -> Option<Self> {
         let value = value.trim();
         (!value.is_empty()
             && value != UNRESTRICTED_PRINCIPAL
             && value.len() <= MAX_PRINCIPAL_BYTES
             && !value.chars().any(char::is_control))
-        .then(|| Self(Arc::from(value)))
+        .then(|| Self {
+            principal: Arc::from(value),
+            entitlement,
+        })
     }
 
     #[must_use]
     pub(crate) fn unrestricted() -> Self {
-        Self(Arc::from(UNRESTRICTED_PRINCIPAL))
+        Self {
+            principal: Arc::from(UNRESTRICTED_PRINCIPAL),
+            entitlement: Vec::new(),
+        }
     }
 }
 
@@ -127,6 +188,27 @@ struct AuthGuardAccessContext {
     principal_id: String,
     issued_at_epoch_seconds: u64,
     expires_at_epoch_seconds: u64,
+    #[serde(default)]
+    entitlement: Vec<EntitlementAccessRecord>,
+}
+
+/// One granted resource entitlement carried in the signed access context.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct EntitlementAccessRecord {
+    urn: String,
+    scope: String,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    resource_filter: Option<ResourceFilter>,
+}
+
+/// SQL column mapping for a granted entitlement's resource path.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ResourceFilter {
+    table: String,
+    #[serde(default)]
+    field_map: std::collections::HashMap<String, String>,
 }
 
 impl PrincipalContext {
@@ -192,7 +274,7 @@ impl PrincipalContext {
                                 PrincipalContext::epoch_seconds(),
                             )
                         })
-                        .and_then(|context| CallerPrincipal::trusted(&context.principal_id))
+                        .and_then(|context| CallerPrincipal::trusted(&context.principal_id, context.entitlement))
                         .map(Some)
                         .ok_or(PrincipalResolutionError::Invalid);
                 }
@@ -209,7 +291,7 @@ impl PrincipalContext {
                     .as_ref()
                     .ok_or(PrincipalResolutionError::Unavailable)?;
                 let context = resolver.resolve(token).await?;
-                CallerPrincipal::trusted(&context.principal_id)
+                CallerPrincipal::trusted(&context.principal_id, context.entitlement)
                     .map(Some)
                     .ok_or(PrincipalResolutionError::Invalid)
             }

@@ -1,0 +1,40 @@
+# Environment-specific L1 entitlement policy records (dev) for AgentVault.
+# URNs are partition-first: urn:iam:<partition>:<region>:<service>:<tenant>:<path>.
+service: agentvault
+entitlement:
+  - urn: urn:iam:e2e:global:agentvault:agentvault-e2e:client/*
+    scope: client.read
+    method: GET
+    conditions:
+      environment: [dev]
+    resource_filter:
+      table: pay_client
+      field_map:
+        client: id
+  - urn: urn:iam:e2e:global:agentvault:agentvault-e2e:scenario/*
+    scope: scenario.read
+    method: GET
+    conditions:
+      environment: [dev]
+    resource_filter:
+      table: pay_scenario
+      field_map:
+        scenario: id
+  - urn: urn:iam:e2e:global:agentvault:agentvault-e2e:price/*
+    scope: price.read
+    method: GET
+    conditions:
+      environment: [dev]
+    resource_filter:
+      table: pay_price
+      field_map:
+        price: id
+  - urn: urn:iam:e2e:global:agentvault:agentvault-e2e:payment/*
+    scope: payment.read
+    method: GET
+    conditions:
+      environment: [dev]
+    resource_filter:
+      table: pay_intent
+      field_map:
+        payment: id
