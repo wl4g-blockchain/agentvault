@@ -247,14 +247,14 @@ class E2EAuthguardDeployment:
         self.runtime._kubectl(
             "rollout",
             "restart",
-            f"deployment/{self.RELEASE}-authz",
+            f"deployment/{self.RELEASE}",
             "-n",
             self.NAMESPACE,
         )
         self.runtime._kubectl(
             "rollout",
             "status",
-            f"deployment/{self.RELEASE}-authz",
+            f"deployment/{self.RELEASE}",
             "-n",
             self.NAMESPACE,
             "--timeout=300s",

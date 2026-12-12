@@ -270,7 +270,7 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
             self.runtime._kubectl(
                 "get",
                 "deployment",
-                f"{self.RELEASE}-authz",
+                f"{self.RELEASE}",
                 "-n",
                 self.NAMESPACE,
                 "-o",
