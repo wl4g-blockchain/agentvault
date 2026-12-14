@@ -1,7 +1,7 @@
 # Local-only Gateway origin; production hosts are supplied by the operator.
 global:
   pki:
-    issuerRef: {name: agentvault-e2e-ca, kind: ClusterIssuer, group: cert-manager.io}
+    issuerRef: {name: agentvault-e2e-ca, kind: Issuer, group: cert-manager.io}
 agentvault:
   backend:
     certs: {enabled: true}
@@ -26,10 +26,16 @@ authguard-middleware:
     serviceName: agentvault-authguard.e2e-agentvault-authguard-system.svc.cluster.local
   envoy_gateway:
     enabled: true
+    config:
+      envoyGateway:
+        gateway:
+          controllerName: agentvault.io/e2e-gateway-controller
     deployment:
       replicas: 1
     ext_authz:
       gateway:
+        className: e2e-agentvault-gateway
+        controllerName: agentvault.io/e2e-gateway-controller
         envoyDeploymentName: agentvault-authguard-proxy
         tls:
           port: 38443

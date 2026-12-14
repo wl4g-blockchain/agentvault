@@ -473,12 +473,12 @@ jobs:
           docker pull "${E2E_AGENTVAULT_IMAGE}"
           docker pull "${E2E_AGENTVAULT_WEB_IMAGE}"
 
-      - name: Run all HTTP SDK combinations and the live production Web UI
+      - name: Run the HTTP SDK matrix and Dashboard browser scenarios
         run: |
           set -o pipefail
           mkdir -p use-cases/marketpulse-feed-subscription/reports
           python3 use-cases/marketpulse-feed-subscription/runner.py run \
-            --scenario matrix,live-wallet --e2e-sdk-scope full \
+            --scenario matrix,web,live-wallet --e2e-sdk-scope full \
             --reuse-build --cleanup-after-run --timeout 150m \
             2>&1 | tee use-cases/marketpulse-feed-subscription/reports/ci-docker-runner.log
 
@@ -594,12 +594,12 @@ jobs:
           sudo k3s kubectl --namespace kube-system wait --for=create deployment/local-path-provisioner --timeout=120s
           sudo k3s kubectl --namespace kube-system rollout status deployment/local-path-provisioner --timeout=120s
 
-      - name: Run the SDK matrix and live production Web UI on Kubernetes
+      - name: Run the SDK matrix and browser scenarios on Kubernetes
         run: |
           set -o pipefail
           mkdir -p use-cases/marketpulse-feed-subscription/reports
           python3 use-cases/marketpulse-feed-subscription/runner.py run \
-            --deployer kubernetes --scenario matrix,live-wallet,authguard --e2e-sdk-scope simple --matrix-workers 1 \
+            --deployer kubernetes --scenario matrix,web,live-wallet,authguard --e2e-sdk-scope simple --matrix-workers 1 \
             --reuse-build --cleanup-after-run --timeout 30m \
             2>&1 | tee use-cases/marketpulse-feed-subscription/reports/ci-kubernetes-runner.log
 

@@ -263,7 +263,7 @@ class E2EAuthguardDeployment:
     def middleware(self) -> None:
         self._database()
         self.pki = E2ECertificates(self.runtime, self.NAMESPACE)
-        self.ca = self.pki.install(self.private)
+        self.ca = self.pki.install(self.private, self.app_namespace)
         signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         redis_password = secrets.token_urlsafe(24)
         common = {

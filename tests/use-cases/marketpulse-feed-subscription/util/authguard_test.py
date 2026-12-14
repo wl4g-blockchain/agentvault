@@ -1,6 +1,7 @@
 from pathlib import Path
 import importlib.util
 import io
+import json
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,40 @@ from util.constant import E2EOtherDefinitions as Project
 
 
 class AuthguardDeploymentTest(unittest.TestCase):
+    def test_shared_controller_issues_only_inside_the_e2e_namespaces(self):
+        documents = []
+        ownership = {
+            "meta.helm.sh/release-name": "another-cert-manager",
+            "meta.helm.sh/release-namespace": "shared-infrastructure",
+        }
+        runtime = SimpleNamespace(
+            _apply_document=documents.append,
+            _kubectl=lambda *args: (
+                json.dumps({"metadata": {"annotations": ownership}})
+                if args[0] == "get"
+                else ""
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            pki = E2ECertificates(runtime, "identity")
+            path = pki.install(Path(directory), "business")
+            self.assertTrue(
+                path.read_bytes().startswith(b"-----BEGIN CERTIFICATE-----")
+            )
+
+        self.assertEqual(
+            [(item["kind"], item["metadata"]["namespace"]) for item in documents],
+            [
+                ("Secret", "identity"),
+                ("Issuer", "identity"),
+                ("Secret", "business"),
+                ("Issuer", "business"),
+            ],
+        )
+        self.assertEqual(
+            documents[0]["data"]["tls.crt"], documents[2]["data"]["tls.crt"]
+        )
+
     def test_leaf_renewal_is_scoped_to_a_mismatched_chart_owned_certificate(self):
         certificate = {
             "apiVersion": "cert-manager.io/v1",

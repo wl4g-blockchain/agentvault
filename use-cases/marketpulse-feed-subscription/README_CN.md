@@ -5,14 +5,14 @@
 Kubernetes 的 `authguard` 场景验证真实 AuthGuard 4.0.1、原生 OIDC、Envoy Gateway 与生产管理 UI。
 业务应用和中间件使用独立 Helm release、按 run 创建的 SQL 数据库，避免影响支付场景。
 `util/authguard.py` 负责部署和初始化，`verifier/identity/s18_authguard_integration.py` 负责协议与浏览器断言。
-本地测试来源为 `https://agentvault.test:38443`，通过测试进程 DNS 映射和临时 CA 访问真实 Gateway，无需公网域名。
+本地测试来源为 `https://agentvault.test:38443`，通过测试进程 DNS 映射和临时 CA 访问真实 Gateway，无需公网域名。验收使用命名空间级 Issuer 和 AgentVault 专用 GatewayClass，可与共享集群中其他工作负载一起运行。
 
 ```bash
 python3 runner.py run --deployer kubernetes --scenario authguard --reuse-build
 ```
 
 runner 会先执行 `full`。验收覆盖 SDK 的 `private_key_jwt`、JWT/PDP 拒绝行为、真实 Hosted Login/PKCE、
-两个访问管理入口、各管理页面、返回工作台和窄屏布局，证据保存在带时间戳的报告目录。
+两个访问管理入口、各管理页面、返回工作台和窄屏布局。截图索引和协议证据保存在时间戳报告下的 `identity/authguard/`。
 Apple Silicon 的 AMD64 容器需启用 Rosetta；K3s 使用代理时，须将节点、Pod、Service 网段加入 `NO_PROXY`。
 生产默认配置不使用该测试域名，实际域名和 Secret 由运营方提供。
 
@@ -31,7 +31,9 @@ Apple Silicon 的 AMD64 容器需启用 Rosetta；K3s 使用代理时，须将�
 
 新增纵向验收包括：授权投影、Origin、过期与稳定重放；审批决策边界；Price revision/历史约束；真实 RSA 钱包导入；签名身份隔离；交付恢复与已结算付款的进程重启。`budget-race`、`key-lifecycle`、`outbox-redelivery` 在 SQLite 和独立临时 PostgreSQL 数据库上执行真实领域/SQL 事务契约，补充实链购买证据，不把它们描述成 SQLite 的额外 HTTP/实链付款。身份场景用受控签发方测试真实 Vault AuthGuard Context 适配器，不声称已验收 AuthGuard IAM、opaque-scope resolver 或真实边缘 Gateway。
 
-`metrics`、`tracing`、`logs`、购买步骤及新增边界场景会自动在本轮先执行 `full`。购买窗口内抓取付款前后原始 OpenMetrics，交叉核对操作计数、Histogram 和签名/审批次数；Jaeger 对日志内每个 Trace ID 验证真实 SDK producer → Vault consumer 父子关系，E2E 固定 100% 采样；日志关联相同 run 在 SDK、Vault、商户的流转。观测证据在故障场景重启进程前完成采集，避免把重置后的计数当付款指标。`live-wallet` 自动先执行真实购买，再通过 Compose 服务或正式 Helm 前端部署生产 `web/Dockerfile` 镜像。Chromium 直接经过 Nginx 访问真实 API，不拦截浏览器请求；覆盖付款/收款记录及筛选、账本守恒与 SQL 核对、Client 归属、审批、健康检查、加密钱包托管及 Scenario + Policy 原子创建。截图和 HTTP 证据保存至 `live-wallet/`。Docker、Kubernetes CI 都执行 `matrix,live-wallet`，复用同一提交的 dirty Web 镜像。前端 Dockerfile 链接位于 `deploy/agentvault/web/`，E2E 私有路由仅公开两个管理健康探针；原 `web` 保留报告派生 setup，用于矩阵展示验收。
+`metrics`、`tracing`、`logs`、购买步骤及新增边界场景会自动在本轮先执行 `full`。购买窗口内抓取付款前后原始 OpenMetrics，交叉核对操作计数、Histogram 和签名/审批次数；Jaeger 对日志内每个 Trace ID 验证真实 SDK producer → Vault consumer 父子关系，E2E 固定 100% 采样；日志关联相同 run 在 SDK、Vault、商户的流转。观测证据在故障场景重启进程前完成采集，避免把重置后的计数当付款指标。
+
+Docker 和 Kubernetes CI 都执行 `matrix,web,live-wallet`，两个浏览器场景均复用同一提交的 dirty Web 镜像。`web` verifier 使用已完成的矩阵证据和受控 API 响应，在 Chromium 中验证 Dashboard，截图索引位于 `web/screenshots/index.md`。`live-wallet` 先执行真实购买，再用 Chromium 通过生产 Nginx 镜像访问真实 API，期间不拦截浏览器请求。它检查付款/收款记录及筛选、账本守恒与 PostgreSQL 核对、Client 归属、审批、健康检查、加密钱包托管和 Scenario + Policy 原子创建。截图和 HTTP 证据保存在 `live-wallet/`。生产前端 Dockerfile 链接位于 `deploy/agentvault/web/`，E2E 私有路由仅公开两个管理健康探针。
 
 ```text
 marketpulse-feed-subscription/
@@ -78,7 +80,7 @@ python "$CASE/runner.py" --list
 E2E_IMAGE_NETWORK=IN_CN_GFW python "$CASE/runner.py" run \
   --deployer kubernetes --scenario structure,infrastructure
 E2E_IMAGE_NETWORK=IN_CN_GFW python "$CASE/runner.py" run \
-  --deployer kubernetes --scenario matrix,mpp-tempo,x402-solana,a2a,x402-evm,live-wallet,web \
+  --deployer kubernetes --scenario matrix,web,x402-evm,live-wallet,mpp-tempo,x402-solana,a2a \
   --e2e-sdk-scope full --matrix-workers 1 --timeout 45m --reuse-build \
   --cleanup-after-run
 ```
@@ -109,7 +111,7 @@ node --test "$CASE/verifier/approval/contracts/quantstream_ui/approval_support.t
 
 新付款会在 `payment/full-flow/<payer>-<payee>-<transport>/manifest.json` 封存公开 SQL 观察、资金 JSON、脱敏日志和原始 OTEL 响应的摘要，以及源码 revision/工作区摘要和实际镜像身份。矩阵检查点引用该 manifest，恢复时重新核验内容和源码；旧报告没有 manifest 时可供历史阅读，但不能据此跳过新的付款验收。摘要用于发现内容变化，真实性仍须结合独立 SQL/链 RPC 复验。
 
-每轮输出到 `reports/<UTC-run-id>/`，从 `summary.md` 进入各场景证据。失败轮次可能留下诊断文件，不能视为通过。矩阵证据包含不可变的 `matrix-plan.json` 与原子写入的 `matrix-cases/case-NN.json`，恢复时拒绝 scope/backend 变更。`E2EReportHelper.archive` 默认保留最近 20 个完成轮次，旧轮次移入 `reports/archive/`；当前与指定证据轮次受保护。历史报告保留原始路径、日志和时间。
+`runner.py` 根据选定 verifier 的结果写入 `reports/<UTC-run-id>/summary.md`。默认的 `full` 执行单条付款流程，浏览器场景在执行时自动截图。失败轮次可留下诊断文件，重跑生成新的时间戳报告。矩阵证据包含不可变的 `matrix-plan.json` 与原子写入的 `matrix-cases/case-NN.json`，恢复时拒绝 scope/backend 变更。`E2EReportHelper.archive` 默认保留最近 20 个完成轮次，旧轮次移入 `reports/archive/`；当前与指定证据轮次受保护。历史报告保留原始路径、日志和时间。
 
 复验时逐项关联 run_id、intent、wallet、scenario、交易 hash、PG 双向账本、业务 SQLite 交付记录与独立链 RPC。当前完整矩阵应有 25 个唯一 payer/payee/HTTP 组合，Rust/Go 简单矩阵为 4 个组合，每组包含签名、结算、余额同步及网关余额断言。恢复应复用持久化业务结果与原 Run，幂等结算后释放响应一次，SQLite 必须通过 backup 获取含已提交 WAL 的一致快照并只读检查。
 

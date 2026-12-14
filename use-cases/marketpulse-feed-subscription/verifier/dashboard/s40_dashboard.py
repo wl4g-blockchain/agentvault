@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from playwright.sync_api import Page, Route, expect, sync_playwright
 from util.constant import E2EOtherDefinitions as Project
+from util.images import E2EImagesDefinitions
 from util.process import E2EProcessHelper
 
 from verifier.context import VerificationContext
@@ -555,8 +556,23 @@ class E2ES40DashboardVerifier:
         return path
 
     @staticmethod
-    def deploy(context: VerificationContext) -> None:
-        web_root = Project.REPOSITORY_ROOT / "web"
+    def _preview_command(
+        context: VerificationContext, web_root: Path, port: int
+    ) -> list[str]:
+        if os.environ.get("E2E_RUNNER_PREBUILT_WEB") == "1":
+            image = os.environ["E2E_AGENTVAULT_WEB_IMAGE"]
+            platform = E2EImagesDefinitions.reference_platform(image, os.environ)
+            return [
+                "docker",
+                "run",
+                "--rm",
+                "--pull=never",
+                "--platform",
+                platform,
+                "--publish",
+                f"127.0.0.1:{port}:8080",
+                image,
+            ]
         if not context.skip_build:
             environment = {
                 **os.environ,
@@ -575,21 +591,27 @@ class E2ES40DashboardVerifier:
             raise RuntimeError(
                 "Dashboard dist is absent; omit --skip-build or build the Web project first"
             )
+        return [
+            "npm",
+            "run",
+            "preview",
+            "--",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ]
+
+    @staticmethod
+    def deploy(context: VerificationContext) -> None:
+        web_root = Project.REPOSITORY_ROOT / "web"
         port = E2ES40DashboardVerifier._free_port()
         origin = f"http://127.0.0.1:{port}"
+        command = E2ES40DashboardVerifier._preview_command(context, web_root, port)
         session = context.state.setdefault("session", ExitStack())
         process = session.enter_context(
             E2EProcessHelper.background(
-                [
-                    "npm",
-                    "run",
-                    "preview",
-                    "--",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(port),
-                ],
+                command,
                 web_root,
                 context.report_root / "web/preview.log",
             )

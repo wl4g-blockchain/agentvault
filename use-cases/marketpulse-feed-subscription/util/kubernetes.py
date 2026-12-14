@@ -101,7 +101,7 @@ class E2EKubernetesCleaner:
                 release.name,
                 release.namespace,
             )
-            result = self._helm_command(self._uninstall_args(release))
+            result = self._uninstall(release)
             output.append(result.stdout)
             if result.returncode == 0:
                 continue
@@ -113,10 +113,9 @@ class E2EKubernetesCleaner:
                 release.namespace,
             )
             output.extend(self._recover_release(release))
-            retry = self._helm_command(
-                [*self._uninstall_args(release, wait=False), "--no-hooks"]
-            )
+            retry = self._uninstall(release, wait=False)
             output.append(retry.stdout)
+            output.extend(self._recover_gateway_classes(release))
             if retry.returncode != 0 and release in self._releases(namespaces):
                 output.extend(self._remove_helm_records(release))
 
@@ -300,9 +299,9 @@ class E2EKubernetesCleaner:
             )
         )
 
-    def _uninstall_args(
+    def _uninstall(
         self, release: E2EKubernetesCleaner.HelmRelease, *, wait: bool = True
-    ) -> list[str]:
+    ) -> subprocess.CompletedProcess[str]:
         arguments = [
             "uninstall",
             release.name,
@@ -313,9 +312,13 @@ class E2EKubernetesCleaner:
             "--timeout",
             f"{int(self._command_timeout)}s",
         ]
-        if wait:
-            arguments.append("--wait")
-        return arguments
+        arguments.append("--wait" if wait else "--no-hooks")
+        try:
+            return self._helm_command(arguments)
+        except RuntimeError as error:
+            if not isinstance(error.__cause__, subprocess.TimeoutExpired):
+                raise
+            return subprocess.CompletedProcess(arguments, 124, stdout=str(error))
 
     def _recover_release(self, release: E2EKubernetesCleaner.HelmRelease) -> list[str]:
         output: list[str] = []
@@ -340,6 +343,66 @@ class E2EKubernetesCleaner:
                 continue
             for resource in self._resource_references(inventory.stdout):
                 output.extend(self._clear_and_delete(resource, release.namespace))
+        return output
+
+    def _recover_gateway_classes(
+        self, release: E2EKubernetesCleaner.HelmRelease
+    ) -> list[str]:
+        finalizer = "gateway-exists-finalizer.gateway.networking.k8s.io"
+        classes = self._kubectl_command(["get", "gatewayclasses", "-o", "json"])
+        if classes.returncode != 0:
+            return []
+        terminating = []
+        for item in self._json_items(classes.stdout, "GatewayClass inventory"):
+            metadata = item["metadata"]
+            ownership = metadata.get("annotations", {})
+            if (
+                metadata["name"].startswith(self.namespace_prefix)
+                and metadata.get("deletionTimestamp")
+                and finalizer in metadata.get("finalizers", [])
+                and ownership.get("meta.helm.sh/release-name") == release.name
+                and ownership.get("meta.helm.sh/release-namespace") == release.namespace
+            ):
+                terminating.append(metadata)
+        if not terminating:
+            return []
+
+        gateways = self._kubectl_command(["get", "gateways", "-A", "-o", "json"])
+        if gateways.returncode != 0:
+            raise RuntimeError(
+                f"could not check GatewayClass references:\n{gateways.stdout}"
+            )
+        in_use = {
+            item["spec"]["gatewayClassName"]
+            for item in self._json_items(gateways.stdout, "Gateway inventory")
+        }
+        output = []
+        for metadata in terminating:
+            if metadata["name"] in in_use:
+                continue
+            patch = {
+                "metadata": {
+                    "resourceVersion": metadata["resourceVersion"],
+                    "finalizers": [
+                        item for item in metadata["finalizers"] if item != finalizer
+                    ],
+                }
+            }
+            result = self._kubectl_command(
+                [
+                    "patch",
+                    "gatewayclass",
+                    metadata["name"],
+                    "--type=merge",
+                    "-p",
+                    json.dumps(patch),
+                ]
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"could not finalize GatewayClass {metadata['name']}:\n{result.stdout}"
+                )
+            output.append(result.stdout)
         return output
 
     def _namespaced_resource_types(self) -> tuple[str, ...]:
