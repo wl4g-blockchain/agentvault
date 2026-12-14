@@ -742,7 +742,7 @@ async fn assert_foreground_settlement_wins(outcome: ReconciliationEvidence) {
     assert_eq!(state.intent.as_ref(), Some(&settled));
     assert_eq!(state.commits, 1);
     assert_eq!(state.ledger, [foreground.ledger]);
-    assert!(state.releases.is_empty());
+    assert_eq!(state.releases, Vec::<i64>::new());
 }
 
 #[tokio::test]
