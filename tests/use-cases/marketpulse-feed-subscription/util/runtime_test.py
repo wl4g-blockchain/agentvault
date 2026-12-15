@@ -165,6 +165,64 @@ class RuntimeTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cleaner._declared_namespaces()
 
+    def test_helm_uninstall_timeout_can_enter_scoped_recovery(self):
+        cleaner = E2EKubernetesCleaner(30, kubeconfig="/test/config", helm="helm")
+        release = cleaner.HelmRelease("e2e-agentvault-authguard-system", "authguard")
+        with patch(
+            "util.process.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("helm", 35),
+        ):
+            result = cleaner._uninstall(release)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out", result.stdout)
+        self.assertIn(release.namespace, result.args)
+
+    def test_gateway_cleanup_finalizes_only_unreferenced_owned_classes(self):
+        cleaner = E2EKubernetesCleaner(30, kubeconfig="/test/config")
+        release = cleaner.HelmRelease("e2e-agentvault-authguard-system", "authguard")
+        owned = {
+            "name": "e2e-agentvault-stale",
+            "deletionTimestamp": "2026-12-15T00:00:00Z",
+            "resourceVersion": "42",
+            "finalizers": [
+                "gateway-exists-finalizer.gateway.networking.k8s.io",
+                "other",
+            ],
+            "annotations": {
+                "meta.helm.sh/release-name": release.name,
+                "meta.helm.sh/release-namespace": release.namespace,
+            },
+        }
+        classes = [
+            {"metadata": owned},
+            {"metadata": {**owned, "name": "e2e-agentvault-in-use"}},
+            {
+                "metadata": {
+                    **owned,
+                    "name": "e2e-agentvault-external",
+                    "annotations": {},
+                }
+            },
+        ]
+        gateways = [{"spec": {"gatewayClassName": "e2e-agentvault-in-use"}}]
+        responses = [
+            subprocess.CompletedProcess([], 0, json.dumps({"items": entries}))
+            for entries in (classes, gateways)
+        ]
+        responses.append(subprocess.CompletedProcess([], 0, "finalized"))
+        with patch.object(
+            cleaner, "_kubectl_command", side_effect=responses
+        ) as kubectl:
+            self.assertEqual(cleaner._recover_gateway_classes(release), ["finalized"])
+            patch_args = kubectl.call_args.args[0]
+
+        self.assertEqual(patch_args[:3], ["patch", "gatewayclass", owned["name"]])
+        self.assertEqual(
+            json.loads(patch_args[-1]),
+            {"metadata": {"resourceVersion": "42", "finalizers": ["other"]}},
+        )
+
     def test_kubernetes_uses_the_callers_kubeconfig_for_detection_and_commands(self):
         with tempfile.TemporaryDirectory() as directory:
             config = (

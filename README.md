@@ -113,11 +113,11 @@ before running E2E:
 ```bash
 # Full five-language HTTP matrix and real Chromium/API journeys.
 python3 use-cases/marketpulse-feed-subscription/runner.py \
-  --scenario matrix,live-wallet --e2e-sdk-scope full --reuse-build
+  --scenario matrix,web,live-wallet --e2e-sdk-scope full --reuse-build
 
 # The same acceptance flow on Kubernetes.
 python3 use-cases/marketpulse-feed-subscription/runner.py \
-  --deployer kubernetes --scenario matrix,live-wallet \
+  --deployer kubernetes --scenario matrix,web,live-wallet \
   --e2e-sdk-scope full --reuse-build
 ```
 

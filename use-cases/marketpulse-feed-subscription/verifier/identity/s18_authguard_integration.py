@@ -90,11 +90,19 @@ class E2ES18AuthguardIntegrationVerifier(E2EAuthguardDeployment):
         }
         path = case.reports / "evidence.json"
         path.write_text(json.dumps(evidence, indent=2))
+        gallery = case.reports / "index.md"
+        gallery.write_text(
+            "# AuthGuard browser verification\n\n"
+            + "\n\n".join(f"![{shot.stem}]({shot.name})" for shot in case.screenshots)
+            + "\n",
+            encoding="utf-8",
+        )
         return "\n".join(
             [
                 "Real AuthGuard 4.0.1, PostgreSQL, Redis, Envoy Gateway and production React remote passed.",
                 *[f"- {item}" for item in case.checks],
-                f"Evidence: {path}",
+                f"Evidence: {path.relative_to(context.report_root)}",
+                f"Screenshot gallery: {gallery.relative_to(context.report_root)}",
             ]
         )
 

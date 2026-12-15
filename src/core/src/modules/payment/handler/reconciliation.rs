@@ -104,8 +104,9 @@ impl PaymentReconciler {
     /// Runs one bounded reconciliation pass.
     ///
     /// Provider/RPC lookup failures are rescheduled and reflected in the
-    /// returned summary. A lost lease skips stale work without changing funds;
-    /// other storage and financial transition failures are returned.
+    /// returned summary. A lost lease or a concurrently advanced intent skips
+    /// stale work without changing funds. Other storage and financial transition
+    /// failures are returned.
     ///
     /// # Errors
     ///
@@ -149,12 +150,15 @@ impl PaymentReconciler {
             }
             .instrument(span)
             .await;
-            match result {
-                Err(Error::ReconciliationLeaseLost) => {
-                    run.skipped = run.skipped.saturating_add(1);
-                    tracing::debug!(intent_id = %claim.intent.id, "skipped reconciliation after lease loss");
-                }
-                result => result?,
+            let superseded = matches!(&result, Err(Error::PaymentConflict(_)))
+                && self.storage.get(&claim.intent.id).await?.is_some_and(|current| {
+                    current.updated_at > claim.intent.updated_at && current.same_immutable_identity_as(&claim.intent)
+                });
+            if superseded || matches!(&result, Err(Error::ReconciliationLeaseLost)) {
+                run.skipped = run.skipped.saturating_add(1);
+                tracing::debug!(intent_id = %claim.intent.id, "skipped a superseded reconciliation attempt");
+            } else {
+                result?;
             }
         }
         Ok(run)

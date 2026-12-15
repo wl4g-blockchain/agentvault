@@ -616,6 +616,11 @@ def main() -> None:
     else:
         run_id, report_root = create_run_root()
     reports = E2EReportHelper("MarketPulse Feed Subscription E2E", report_root, run_id)
+    full_report_root = (
+        report_root / "full"
+        if any(scenario.name == "matrix" for scenario in scenarios)
+        else report_root
+    )
     completed = {}
     with progress.step(
         "run",
@@ -636,7 +641,11 @@ def main() -> None:
                     for scenario in scenarios:
                         context = VerificationContext(
                             run_id=run_id,
-                            report_root=report_root,
+                            report_root=(
+                                full_report_root
+                                if scenario.name == "full"
+                                else report_root
+                            ),
                             completed=completed,
                             deploy_root=Project.DEPLOY_ROOT,
                             scenario=scenario.name,

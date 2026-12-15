@@ -63,6 +63,7 @@ impl ReconciliationEvidenceSource for MockEvidence {
 struct BlockingEvidence {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
+    outcome: ReconciliationEvidence,
 }
 
 #[async_trait]
@@ -70,7 +71,7 @@ impl ReconciliationEvidenceSource for BlockingEvidence {
     async fn lookup(&self, _intent: &PaymentIntent, _observed_at: i64) -> Result<ReconciliationEvidence> {
         self.entered.notify_one();
         self.release.notified().await;
-        Ok(ReconciliationEvidence::Pending)
+        Ok(self.outcome.clone())
     }
 }
 
@@ -298,6 +299,13 @@ impl IIntentRepository for MockRepository {
 
     async fn commit_settlement(&self, write: SettlementWrite<'_>) -> Result<PaymentIntent> {
         let mut state = self.state.lock().unwrap();
+        if state
+            .intent
+            .as_ref()
+            .is_some_and(|intent| intent.updated_at != write.expected_updated_at)
+        {
+            return Err(Error::conflict("settlement payment identity or revision changed"));
+        }
         if state.lease_owner.as_deref().is_none() {
             return Err(Error::Storage("settlement requires a lease".to_owned()));
         }
@@ -378,34 +386,38 @@ where
     PaymentReconciler::with_clock(storage, evidence, clock, config(worker_id)).unwrap()
 }
 
+fn confirmed_settlement() -> ConfirmedSettlement {
+    ConfirmedSettlement {
+        authority: "facilitator-a".to_owned(),
+        asset: intent(PaymentStatus::PendingSettlement).asset,
+        recipient: RECIPIENT.to_owned(),
+        payer: Some(format!("0x{}", "33".repeat(20))),
+        settled_amount: Amount::new(1_000_000),
+        posting_key: PaymentLedgerEntry::settlement_posting_key(
+            "facilitator-a",
+            "eip155:8453",
+            Some(TX_HASH),
+            Some("settlement-1"),
+            Some("log:7"),
+        )
+        .unwrap(),
+        tx_hash: Some(TX_HASH.to_owned()),
+        settlement_ref: Some("settlement-1".to_owned()),
+        effect_ref: Some("log:7".to_owned()),
+        confirmations: 3,
+        minimum_confirmations: 1,
+        // Exercise accepted one-second chain/local clock skew.
+        effective_at: 89,
+    }
+}
+
 #[tokio::test]
 async fn confirmed_evidence_atomically_settles_and_posts_once() {
     let storage = Arc::new(MockRepository::default());
     storage.state.lock().unwrap().intent = Some(intent(PaymentStatus::PendingSettlement));
     let evidence = Arc::new(MockEvidence {
         outcomes: Mutex::new(VecDeque::from([Ok(ReconciliationEvidence::Confirmed(Box::new(
-            ConfirmedSettlement {
-                authority: "facilitator-a".to_owned(),
-                asset: intent(PaymentStatus::PendingSettlement).asset,
-                recipient: RECIPIENT.to_owned(),
-                payer: Some(format!("0x{}", "33".repeat(20))),
-                settled_amount: Amount::new(1_000_000),
-                posting_key: crate::model::PaymentLedgerEntry::settlement_posting_key(
-                    "facilitator-a",
-                    "eip155:8453",
-                    Some(TX_HASH),
-                    Some("settlement-1"),
-                    Some("log:7"),
-                )
-                .unwrap(),
-                tx_hash: Some(TX_HASH.to_owned()),
-                settlement_ref: Some("settlement-1".to_owned()),
-                effect_ref: Some("log:7".to_owned()),
-                confirmations: 3,
-                minimum_confirmations: 1,
-                // Exercise accepted one-second chain/local clock skew.
-                effective_at: 89,
-            },
+            confirmed_settlement(),
         )))])),
     });
     let clock = Arc::new(FixedClock(AtomicI64::new(100)));
@@ -650,6 +662,7 @@ async fn durable_lease_and_due_time_prevent_duplicate_claims() {
     let evidence = Arc::new(BlockingEvidence {
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
+        outcome: ReconciliationEvidence::Pending,
     });
     let clock = Arc::new(FixedClock(AtomicI64::new(100)));
     let worker_a = job(
@@ -691,37 +704,45 @@ async fn lost_lease_before_lookup_skips_without_using_evidence() {
 
 #[tokio::test]
 async fn foreground_settlement_during_lookup_preserves_terminal_state() {
+    assert_foreground_settlement_wins(ReconciliationEvidence::Pending).await;
+    assert_foreground_settlement_wins(ReconciliationEvidence::Confirmed(Box::new(confirmed_settlement()))).await;
+}
+
+async fn assert_foreground_settlement_wins(outcome: ReconciliationEvidence) {
     let storage = Arc::new(MockRepository::default());
-    storage.state.lock().unwrap().intent = Some(intent(PaymentStatus::PendingSettlement));
+    let initial = intent(PaymentStatus::PendingSettlement);
+    storage.state.lock().unwrap().intent = Some(initial.clone());
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let evidence = Arc::new(BlockingEvidence {
         entered: entered.clone(),
         release: release.clone(),
+        outcome,
     });
     let clock = Arc::new(FixedClock(AtomicI64::new(100)));
     let worker = job(storage.clone(), evidence, clock, "worker-a");
     let pending = tokio::spawn(async move { worker.run_once().await });
     entered.notified().await;
-    let settled = {
-        let mut state = storage.state.lock().unwrap();
-        let current = state.intent.as_mut().unwrap();
-        current.status = PaymentStatus::Settled;
-        current.reservation_status = ReservationStatus::Consumed;
-        current.settled_amount = current.amount;
-        current.next_reconcile_at = None;
-        let settled = current.clone();
-        state.lease_owner = None;
-        state.lease_until = None;
-        settled
-    };
+    let foreground =
+        ReconciliationPosting::build_reconciliation_commit(&initial, &confirmed_settlement(), 1, 100).unwrap();
+    let settled = storage
+        .commit_settlement(SettlementWrite {
+            intent: &foreground.intent,
+            expected_updated_at: initial.updated_at,
+            events: std::slice::from_ref(&foreground.event),
+            ledger_entries: std::slice::from_ref(&foreground.ledger),
+            outbox: std::slice::from_ref(&foreground.outbox),
+        })
+        .await
+        .unwrap();
     release.notify_one();
     let run = pending.await.unwrap().unwrap();
     assert_eq!((run.claimed, run.skipped), (1, 1));
     let state = storage.state.lock().unwrap();
     assert_eq!(state.intent.as_ref(), Some(&settled));
-    assert_eq!(state.commits, 0);
-    assert!(state.releases.is_empty() && state.ledger.is_empty());
+    assert_eq!(state.commits, 1);
+    assert_eq!(state.ledger, [foreground.ledger]);
+    assert_eq!(state.releases, Vec::<i64>::new());
 }
 
 #[tokio::test]

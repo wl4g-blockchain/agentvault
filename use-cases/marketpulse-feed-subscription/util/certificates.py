@@ -18,6 +18,7 @@ from util.constant import E2EOtherDefinitions as Project
 
 class E2ECertificates:
     ISSUER = "agentvault-e2e-ca"
+    CONTROLLER_RELEASE = "agentvault-cert-manager"
 
     def __init__(self, runtime, namespace: str):
         self.runtime, self.namespace = runtime, namespace
@@ -56,7 +57,17 @@ class E2ECertificates:
             serialization.NoEncryption(),
         ), certificate.public_bytes(serialization.Encoding.PEM)
 
-    def install(self, private: Path) -> Path:
+    def _ensure_controller(self) -> None:
+        resource = self.runtime._kubectl(
+            "get", "crd", "issuers.cert-manager.io", "--ignore-not-found", "-o", "json"
+        )
+        if resource:
+            ownership = json.loads(resource)["metadata"].get("annotations", {})
+            if (
+                ownership.get("meta.helm.sh/release-name"),
+                ownership.get("meta.helm.sh/release-namespace"),
+            ) != (self.CONTROLLER_RELEASE, self.namespace):
+                return
         archive = next(
             (Project.AGENTVAULT_CHART / "charts").glob("authguard-charts-*.tgz")
         )
@@ -71,10 +82,9 @@ class E2ECertificates:
             )
         chart = root / prefix
         values = {
-            "fullnameOverride": "agentvault-cert-manager",
+            "fullnameOverride": self.CONTROLLER_RELEASE,
             "crds": {"enabled": True, "keep": True},
             "global": {"leaderElection": {"namespace": self.namespace}},
-            "extraArgs": ["--cluster-resource-namespace=" + self.namespace],
         }
         for component in ("controller", "webhook", "cainjector", "startupapicheck"):
             image = f"quay.io/jetstack/cert-manager-{component}:v1.21.3"
@@ -108,7 +118,7 @@ class E2ECertificates:
         self.runtime._helm(
             "upgrade",
             "--install",
-            "agentvault-cert-manager",
+            self.CONTROLLER_RELEASE,
             str(chart),
             "-n",
             self.namespace,
@@ -120,47 +130,39 @@ class E2ECertificates:
             "5m",
             timeout=330,
         )
-        current = self.runtime._kubectl(
-            "get",
-            "secret",
-            self.ISSUER,
-            "-n",
-            self.namespace,
-            "--ignore-not-found",
-            "-o",
-            "jsonpath={.data.tls\\.crt}",
-        )
-        if current:
-            certificate = base64.b64decode(current)
-        else:
-            key, certificate = self.authority()
+
+    def install(self, private: Path, application_namespace: str) -> Path:
+        self._ensure_controller()
+        key, certificate = self.authority()
+        self.ca_data = base64.b64encode(certificate).decode()
+        key_data = base64.b64encode(key).decode()
+        for namespace in (self.namespace, application_namespace):
+            metadata = {"name": self.ISSUER, "namespace": namespace}
             self.runtime._apply_document(
                 {
                     "apiVersion": "v1",
                     "kind": "Secret",
-                    "metadata": {"name": self.ISSUER, "namespace": self.namespace},
+                    "metadata": metadata,
                     "type": "kubernetes.io/tls",
-                    "data": {
-                        "tls.key": base64.b64encode(key).decode(),
-                        "tls.crt": base64.b64encode(certificate).decode(),
-                    },
+                    "data": {"tls.key": key_data, "tls.crt": self.ca_data},
                 }
             )
-        self.ca_data = base64.b64encode(certificate).decode()
-        self.runtime._apply_document(
-            {
-                "apiVersion": "cert-manager.io/v1",
-                "kind": "ClusterIssuer",
-                "metadata": {"name": self.ISSUER},
-                "spec": {"ca": {"secretName": self.ISSUER}},
-            }
-        )
-        self.runtime._kubectl(
-            "wait",
-            "clusterissuer/" + self.ISSUER,
-            "--for=condition=Ready",
-            "--timeout=120s",
-        )
+            self.runtime._apply_document(
+                {
+                    "apiVersion": "cert-manager.io/v1",
+                    "kind": "Issuer",
+                    "metadata": metadata,
+                    "spec": {"ca": {"secretName": self.ISSUER}},
+                }
+            )
+            self.runtime._kubectl(
+                "wait",
+                "issuer/" + self.ISSUER,
+                "-n",
+                namespace,
+                "--for=condition=Ready",
+                "--timeout=120s",
+            )
         ca = private / "gateway-ca.pem"
         ca.write_bytes(certificate)
         return ca

@@ -31,6 +31,33 @@ class LifecycleTest(unittest.TestCase):
             self.assertIn("FAILED", (root / "summary.md").read_text())
             self.assertIn("RuntimeError", (root / "runner/failure.md").read_text())
 
+    def test_matrix_and_full_preserve_distinct_purchase_evidence(self):
+        from runner import main
+
+        evidence = Path("payment/full-flow/rust-rust-http/evidence.json")
+
+        def run_scenario(context):
+            if context.scenario in {"matrix", "full"}:
+                path = context.report_root / evidence
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(context.scenario)
+            return "verified"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch(
+                    "sys.argv", ["runner.py", "run", "--scenario", "matrix,live-wallet"]
+                ),
+                patch("runner.create_run_root", return_value=("20261116000000", root)),
+                patch("runner.ProgressLogger"),
+                patch("runner.verifier", return_value=run_scenario),
+                patch.object(E2EReportHelper, "archive"),
+            ):
+                main()
+            self.assertEqual((root / evidence).read_text(), "matrix")
+            self.assertEqual((root / "full" / evidence).read_text(), "full")
+
     def test_all_registered_scenarios_have_three_phases(self):
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario.name):

@@ -23,7 +23,9 @@ releases and per-run SQL databases. `util/authguard.py` owns deployment
 and bootstrap; `verifier/identity/s18_authguard_integration.py` owns protocol and
 browser assertions. All traffic uses `https://agentvault.test:38443` through the
 real Envoy Gateway. A test-process DNS mapping and temporary CA remove any need
-for a public domain. The standard runner keeps the deployed environment by default.
+for a public domain. The verifier uses namespaced Issuers and an AgentVault-specific
+GatewayClass so it can run alongside other workloads on a shared cluster. The
+standard runner keeps the deployed environment by default.
 
 ```bash
 python3 runner.py run --deployer kubernetes --scenario authguard --reuse-build
@@ -32,13 +34,16 @@ python3 runner.py run --deployer kubernetes --scenario authguard --reuse-build
 The scenario automatically runs `full` first. It validates private_key_jwt through
 the pinned AuthGuard SDK, missing/forged JWT denial, policy denial, real Hosted Login
 and PKCE, both management entries, page navigation, workspace return and mobile
-layout. Screenshots and protocol evidence live in the timestamped report tree.
+layout. The verifier writes the screenshot gallery and protocol evidence under
+`identity/authguard/` in the timestamped report tree.
 On Apple Silicon, enable Rosetta for the case's AMD64 containers. With a proxy,
 include the node, Pod and Service networks in the K3s service's `NO_PROXY` list
 so Kubernetes logs/exec remain local. Production domains and secrets remain
 operator-supplied; this scenario never substitutes its local origin into defaults.
 
-`metrics`, `tracing`, `logs`, the purchase stages and the new boundary scenarios automatically require `full` in the same run. Purchase captures raw OpenMetrics before/after payment, verifies operation counters against histogram counts and expected signatures/approval, queries every logged trace through Jaeger with 100% sampling, and checks the SDK-producer → Vault-consumer parent link. Logs bind the same runs across SDK, Vault and merchant. These observations are captured in the purchase window before fault scenarios restart the process. `live-wallet` automatically runs a real purchase, starts the production `web/Dockerfile` image using the Compose service or production Helm frontend, then uses Chromium against Nginx and the live API without browser request interception. It checks payer/payee records and filtering, ledger conservation against PostgreSQL, client ownership, approvals, health probes, encrypted wallet custody and atomic Scenario + Policy creation. Screenshots and HTTP evidence are saved under `live-wallet/`. Both Docker and Kubernetes CI invoke `matrix,live-wallet` with the immutable dirty Web image. The E2E deployment links the production frontend Dockerfile under `deploy/agentvault/web/`; its private routes expose only the two management health probes. The existing `web` scenario retains report-derived setups for its matrix presentation checks.
+`metrics`, `tracing`, `logs`, the purchase stages and the new boundary scenarios automatically require `full` in the same run. Purchase captures raw OpenMetrics before/after payment, verifies operation counters against histogram counts and expected signatures/approval, queries every logged trace through Jaeger with 100% sampling, and checks the SDK-producer → Vault-consumer parent link. Logs bind the same runs across SDK, Vault and merchant. These observations are captured in the purchase window before fault scenarios restart the process.
+
+Both Docker and Kubernetes CI run `matrix,web,live-wallet` and reuse the immutable dirty Web image for both browser scenarios. The `web` verifier uses completed Matrix evidence and controlled API responses to check the Dashboard in Chromium and writes `web/screenshots/index.md`. The `live-wallet` verifier first runs a real purchase, then uses Chromium against the live API through the production Nginx image, without intercepting browser requests. It checks payer/payee records and filtering, ledger conservation against PostgreSQL, client ownership, approvals, health probes, encrypted wallet custody and atomic Scenario + Policy creation. It saves screenshots and HTTP evidence under `live-wallet/`. The E2E deployment links the production frontend Dockerfile under `deploy/agentvault/web/`, and its private routes expose only the two management health probes.
 
 ```text
 marketpulse-feed-subscription/
@@ -85,7 +90,7 @@ python "$CASE/runner.py" --list
 E2E_IMAGE_NETWORK=IN_CN_GFW python "$CASE/runner.py" run \
   --deployer kubernetes --scenario structure,infrastructure
 E2E_IMAGE_NETWORK=IN_CN_GFW python "$CASE/runner.py" run \
-  --deployer kubernetes --scenario matrix,mpp-tempo,x402-solana,a2a,x402-evm,live-wallet,web \
+  --deployer kubernetes --scenario matrix,web,x402-evm,live-wallet,mpp-tempo,x402-solana,a2a \
   --e2e-sdk-scope full --matrix-workers 1 --timeout 45m --reuse-build \
   --cleanup-after-run
 ```
@@ -116,9 +121,9 @@ Prepare the local SDK and component dependencies before invoking native suites. 
 
 ## Independently reviewing report evidence
 
-Each run writes `reports/<UTC-run-id>/summary.md` and scenario Markdown. A report is created only after its verifier returns successfully. Failed runs can retain diagnostic files without a successful summary. Completed matrix cases have atomic `matrix-cases/case-NN.json` checkpoints bound to `matrix-plan.json`; resumption rejects a changed scope or backend. `E2EReportHelper.archive` moves older completed runs to `reports/archive/`, retaining the latest 20; current/evidence runs remain protected. Historical evidence preserves its original paths and timestamps.
+`runner.py` writes `reports/<UTC-run-id>/summary.md` from the selected verifiers' results. The default `full` runs a single payment flow. Browser scenarios generate their screenshots during execution, and failed runs may retain diagnostics. Reruns create a new report with its own timestamp. Completed matrix cases have atomic `matrix-cases/case-NN.json` checkpoints bound to `matrix-plan.json`; resumption rejects a changed scope or backend. `E2EReportHelper.archive` moves older completed runs to `reports/archive/`, retaining the latest 20; current/evidence runs remain protected. Historical evidence preserves its original paths and timestamps.
 
-New purchases seal their public SQL observations, financial JSON, redacted logs and raw OTEL responses in `payment/full-flow/<payer>-<payee>-<transport>/manifest.json`, with content hashes, source revision/working-tree digest and actual image identities. Matrix checkpoints reference and revalidate this manifest; changed source or evidence prevents skipping payment. Historical checkpoints without manifests remain readable as historical reports but cannot be resumed as newly verified evidence. Hashes identify content changes; independent SQL/chain review remains the authority.
+New purchases seal their public SQL observations, financial JSON, redacted logs and raw OTEL responses in `payment/full-flow/<payer>-<payee>-<transport>/manifest.json`, with content hashes, source revision/working-tree digest and actual image identities. When a run selects both `matrix` and `full`, the single purchase stores its raw evidence under `full/` in the same report tree. Matrix checkpoints reference and revalidate their own manifests; changed source or evidence prevents skipping payment. Historical checkpoints without manifests remain readable as historical reports but cannot be resumed as newly verified evidence. Hashes identify content changes; independent SQL/chain review remains the authority.
 
 Review these facts together:
 
