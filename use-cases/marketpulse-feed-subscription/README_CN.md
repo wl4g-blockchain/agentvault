@@ -109,7 +109,7 @@ node --test "$CASE/verifier/approval/contracts/quantstream_ui/approval_support.t
 
 ## 报告真实性、完整性与可靠性复验
 
-新付款会在 `payment/full-flow/<payer>-<payee>-<transport>/manifest.json` 封存公开 SQL 观察、资金 JSON、脱敏日志和原始 OTEL 响应的摘要，以及源码 revision/工作区摘要和实际镜像身份。矩阵检查点引用该 manifest，恢复时重新核验内容和源码；旧报告没有 manifest 时可供历史阅读，但不能据此跳过新的付款验收。摘要用于发现内容变化，真实性仍须结合独立 SQL/链 RPC 复验。
+新付款会在 `payment/full-flow/<payer>-<payee>-<transport>/manifest.json` 封存公开 SQL 观察、资金 JSON、脱敏日志和原始 OTEL 响应的摘要，以及源码 revision/工作区摘要和实际镜像身份。同一轮执行 `matrix` 和 `full` 时，单笔付款的原始证据保存在本轮报告的 `full/` 子目录。矩阵检查点引用各自的 manifest，恢复时重新核验内容和源码。旧报告没有 manifest 时可供历史阅读。摘要用于发现内容变化，真实性仍须结合独立 SQL/链 RPC 复验。
 
 `runner.py` 根据选定 verifier 的结果写入 `reports/<UTC-run-id>/summary.md`。默认的 `full` 执行单条付款流程，浏览器场景在执行时自动截图。失败轮次可留下诊断文件，重跑生成新的时间戳报告。矩阵证据包含不可变的 `matrix-plan.json` 与原子写入的 `matrix-cases/case-NN.json`，恢复时拒绝 scope/backend 变更。`E2EReportHelper.archive` 默认保留最近 20 个完成轮次，旧轮次移入 `reports/archive/`；当前与指定证据轮次受保护。历史报告保留原始路径、日志和时间。
 
